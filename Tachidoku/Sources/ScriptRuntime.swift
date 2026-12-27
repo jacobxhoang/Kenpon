@@ -24,6 +24,9 @@ final class ScriptRuntime {
     }
 
     private let context: JSContext
+    /// One JavaScript context is shared by every script source, so its calls and bridge
+    /// callbacks are serialized: JavaScriptCore is not safe to use from two threads at once.
+    private let lock = NSRecursiveLock()
     private var pending: [Int: CheckedContinuation<Any, Error>] = [:]
     private var nextRequestID = 1
 
@@ -68,6 +71,8 @@ final class ScriptRuntime {
     // MARK: - Loading a source
 
     func load(sourceCode: String) throws -> Descriptor {
+        lock.lock()
+        defer { lock.unlock() }
         let bootstrap = """
         (function () {
             var value = (function () {
@@ -108,7 +113,12 @@ final class ScriptRuntime {
     // MARK: - Calling a source
 
     func invoke(sourceID: String, function: String, arguments: [Any]) async throws -> Any {
-        guard let invoke = context.objectForKeyedSubscript("__invoke") else {
+        lock.lock()
+        let invoke = context.objectForKeyedSubscript("__invoke")
+        let requestID = nextRequestID
+        nextRequestID += 1
+        lock.unlock()
+        guard let invoke else {
             throw ScriptError(message: "The source runtime is not ready.")
         }
 
@@ -119,22 +129,24 @@ final class ScriptRuntime {
             argumentsJSON = "[]"
         }
 
-        let requestID = nextRequestID
-        nextRequestID += 1
-
         // A source that never answers should not hang the screen forever.
         DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in
             self?.finish(requestID: requestID, ok: false, payload: "The source took too long to answer.")
         }
 
         return try await withCheckedThrowingContinuation { continuation in
+            lock.lock()
             pending[requestID] = continuation
             invoke.call(withArguments: [sourceID, function, argumentsJSON, requestID])
+            lock.unlock()
         }
     }
 
     private func finish(requestID: Int, ok: Bool, payload: String) {
-        guard let continuation = pending.removeValue(forKey: requestID) else { return }
+        lock.lock()
+        let continuation = pending.removeValue(forKey: requestID)
+        lock.unlock()
+        guard let continuation else { return }
 
         guard ok else {
             continuation.resume(throwing: ScriptError(message: payload))
@@ -197,6 +209,8 @@ final class ScriptRuntime {
     }
 
     private func resolve(requestID: Int, status: Int, body: String) {
+        lock.lock()
+        defer { lock.unlock() }
         guard let resolve = context.objectForKeyedSubscript("__resolveFetch") else { return }
 
         resolve.call(withArguments: [requestID, status, body])

@@ -10,6 +10,58 @@
 
 import Foundation
 
+// MARK: - Java-compatible numeric conversions
+
+/// A `(int)` cast that saturates like Java's instead of trapping on NaN, infinity or overflow.
+func javaInt32(_ value: Double) -> Int32 {
+    if value.isNaN { return 0 }
+    if value >= Double(Int32.max) { return .max }
+    if value <= Double(Int32.min) { return .min }
+    return Int32(value)
+}
+
+/// A `(long)` cast that saturates like Java's instead of trapping on NaN, infinity or overflow.
+func javaInt64(_ value: Double) -> Int64 {
+    if value.isNaN { return 0 }
+    if value >= 9_223_372_036_854_775_808.0 { return .max }
+    if value <= -9_223_372_036_854_775_808.0 { return .min }
+    return Int64(value)
+}
+
+func javaInt32(_ value: Float) -> Int32 {
+    javaInt32(Double(value))
+}
+
+func javaInt64(_ value: Float) -> Int64 {
+    javaInt64(Double(value))
+}
+
+/// Java's `Math.round`: ties toward positive infinity, saturating at the integer bounds.
+func javaRound(_ value: Double) -> Int64 {
+    javaInt64(Foundation.floor(value + 0.5))
+}
+
+func javaRound(_ value: Float) -> Int32 {
+    javaInt32(Double(Foundation.floor(Double(value) + 0.5)))
+}
+
+func javaRoundToInt(_ value: Double) -> Int32 {
+    javaInt32(Foundation.floor(value + 0.5))
+}
+
+func javaRoundToLong(_ value: Float) -> Int64 {
+    javaInt64(Double(Foundation.floor(Double(value) + 0.5)))
+}
+
+/// `Math.abs` for the fixed-width integers: the most negative value stays itself instead of trapping.
+func javaAbs(_ value: Int32) -> Int32 {
+    value == .min ? value : Swift.abs(value)
+}
+
+func javaAbs(_ value: Int64) -> Int64 {
+    value == .min ? value : Swift.abs(value)
+}
+
 enum InterpreterError: LocalizedError {
     case missingMethod(String)
     case missingClass(String)

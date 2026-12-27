@@ -114,7 +114,10 @@ struct MangaSeasonsSection: View {
     }
 
     private func seasonText(_ number: Double) -> String {
-        if abs(number.rounded() - number) < 0.001 { return "Season \(Int(number.rounded()))" }
+        if number.isFinite, number >= 0, number < 9_000_000_000_000_000,
+           abs(number.rounded() - number) < 0.001 {
+            return "Season \(Int(number.rounded()))"
+        }
         return "Season \(number.formatted(.number.precision(.fractionLength(1))))"
     }
 }

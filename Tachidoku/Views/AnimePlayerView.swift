@@ -1260,7 +1260,7 @@ private struct PlayerProgressBar: View {
 
     private static func timeText(_ seconds: Double) -> String {
         guard seconds.isFinite, seconds > 0 else { return "0:00" }
-        let total = Int(seconds.rounded(.down))
+        let total = Int(min(seconds.rounded(.down), Double(Int32.max)))
         let hours = total / 3600
         let minutes = (total % 3600) / 60
         let secs = total % 60

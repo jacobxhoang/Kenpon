@@ -275,7 +275,9 @@ extension VirtualMachine {
         register("java.util.regex.Matcher.start(I)I") { vm, args in
             guard let matcher = vm.payload(at: vm.handle(args, 0), as: NativeMatcher.self),
                   let match = matcher.current else { return .int(-1) }
-            let range = match.range(at: Int(vm.int(args, 1)))
+            let index = Int(vm.int(args, 1))
+            guard index >= 0, index < match.numberOfRanges else { return .int(-1) }
+            let range = match.range(at: index)
             return .int(range.location == NSNotFound ? -1 : Int32(range.location))
         }
         register("java.util.regex.Matcher.end()I") { vm, args in
@@ -286,7 +288,9 @@ extension VirtualMachine {
         register("java.util.regex.Matcher.end(I)I") { vm, args in
             guard let matcher = vm.payload(at: vm.handle(args, 0), as: NativeMatcher.self),
                   let match = matcher.current else { return .int(-1) }
-            let range = match.range(at: Int(vm.int(args, 1)))
+            let index = Int(vm.int(args, 1))
+            guard index >= 0, index < match.numberOfRanges else { return .int(-1) }
+            let range = match.range(at: index)
             return .int(range.location == NSNotFound ? -1 : Int32(range.location + range.length))
         }
         register("java.util.regex.Matcher.replaceAll(Ljava/lang/String;)Ljava/lang/String;") { vm, args in
@@ -1316,11 +1320,11 @@ extension VirtualMachine {
         switch type {
         case "int":
             if let number = Int32(json.content) { return .int(number) }
-            if let double = Double(json.content) { return .int(Int32(double)) }
+            if let double = Double(json.content) { return .int(javaInt32(double)) }
             return .int(0)
         case "long":
             if let number = Int64(json.content) { return .long(number) }
-            if let double = Double(json.content) { return .long(Int64(double)) }
+            if let double = Double(json.content) { return .long(javaInt64(double)) }
             return .long(0)
         case "double":
             return .double(Double(json.content) ?? 0)

@@ -2209,8 +2209,8 @@ extension VirtualMachine {
     private func installKotlinMathBroadStandIns() {
         let math = "kotlin.math.MathKt"
         register("\(math).abs(F)F") { vm, args in .float(abs(vm.float(args, 0))) }
-        register("\(math).abs(I)I") { vm, args in .int(abs(vm.int(args, 0))) }
-        register("\(math).abs(J)J") { vm, args in .long(abs(vm.long(args, 0))) }
+        register("\(math).abs(I)I") { vm, args in .int(javaAbs(vm.int(args, 0))) }
+        register("\(math).abs(J)J") { vm, args in .long(javaAbs(vm.long(args, 0))) }
         register("\(math).min(DD)D") { vm, args in .double(min(vm.double(args, 0), vm.double(args, 2))) }
         register("\(math).max(DD)D") { vm, args in .double(max(vm.double(args, 0), vm.double(args, 2))) }
         register("\(math).min(FF)F") { vm, args in .float(min(vm.float(args, 0), vm.float(args, 1))) }
@@ -2232,8 +2232,8 @@ extension VirtualMachine {
             return .double(value == 0 ? 0 : (value > 0 ? 1 : -1))
         }
         register("\(math).truncate(D)D") { vm, args in .double(vm.double(args, 0).rounded(.towardZero)) }
-        register("\(math).roundToInt(F)I") { vm, args in .int(Int32(vm.float(args, 0).rounded())) }
-        register("\(math).roundToLong(F)J") { vm, args in .long(Int64(vm.float(args, 0).rounded())) }
+        register("\(math).roundToInt(F)I") { vm, args in .int(javaRound(vm.float(args, 0))) }
+        register("\(math).roundToLong(F)J") { vm, args in .long(javaRoundToLong(vm.float(args, 0))) }
         register("\(math).toRadians(D)D") { vm, args in .double(vm.double(args, 0) * .pi / 180) }
         register("\(math).toDegrees(D)D") { vm, args in .double(vm.double(args, 0) * 180 / .pi) }
         register("kotlin.ranges.RangesKt.coerceIn(JJJ)J") { vm, args in

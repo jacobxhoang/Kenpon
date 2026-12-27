@@ -190,14 +190,14 @@ enum TimeMath {
 
     static func millis(from fields: TimeFields, offsetSeconds: Int) -> Int64 {
         let date = date(from: fields, calendar: calendar(offsetSeconds: offsetSeconds))
-        return Int64((date.timeIntervalSince1970 * 1000).rounded())
+        return javaInt64((date.timeIntervalSince1970 * 1000).rounded())
     }
 
     static func millis(from fields: TimeFields, zone: NativeZone) -> Int64 {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone.timeZone
         let date = date(from: fields, calendar: calendar)
-        return Int64((date.timeIntervalSince1970 * 1000).rounded())
+        return javaInt64((date.timeIntervalSince1970 * 1000).rounded())
     }
 
     static func fields(fromMillis millis: Int64, offsetSeconds: Int) -> TimeFields {
@@ -205,8 +205,9 @@ enum TimeMath {
     }
 
     static func fields(fromMillis millis: Int64, calendar: Calendar) -> TimeFields {
-        let seconds = Int64((Double(millis) / 1000).rounded(.down))
-        let remainder = millis - seconds * 1000
+        let divided = millis.quotientAndRemainder(dividingBy: 1000)
+        let seconds = divided.remainder < 0 ? divided.quotient - 1 : divided.quotient
+        let remainder = divided.remainder < 0 ? divided.remainder + 1000 : divided.remainder
         let date = Date(timeIntervalSince1970: Double(seconds))
         let parts = calendar.dateComponents(
             [.year, .month, .day, .hour, .minute, .second],

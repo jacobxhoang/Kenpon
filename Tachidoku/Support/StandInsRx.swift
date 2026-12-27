@@ -326,7 +326,7 @@ extension VirtualMachine {
             _ owner: String,
             _ name: String
         ) throws -> UInt32 {
-            let stream = try rxStream(arguments[0])
+            let stream = try rxStream(arguments.first ?? 0)
             let transform = handle(arguments, 1)
             return streamHandle(owner, NativeRxStream { vm in
                 try stream.producer(vm).map { value in
@@ -341,7 +341,7 @@ extension VirtualMachine {
             transform: UInt32,
             pickIterable: Bool = false
         ) throws -> UInt32 {
-            let stream = try rxStream(arguments[0])
+            let stream = try rxStream(arguments.first ?? 0)
             return streamHandle(owner, NativeRxStream { vm in
                 var output: [UInt32] = []
                 for value in try stream.producer(vm) {
@@ -364,7 +364,7 @@ extension VirtualMachine {
             _ owner: String,
             keep passing: Bool
         ) throws -> UInt32 {
-            let stream = try rxStream(arguments[0])
+            let stream = try rxStream(arguments.first ?? 0)
             let predicateHandle = handle(arguments, 1)
             return streamHandle(owner, NativeRxStream { vm in
                 var output: [UInt32] = []
@@ -384,7 +384,7 @@ extension VirtualMachine {
             mapper: UInt32?,
             fallbackItem: UInt32?
         ) throws -> UInt32 {
-            let stream = try rxStream(arguments[0])
+            let stream = try rxStream(arguments.first ?? 0)
             return streamHandle(owner, NativeRxStream { vm in
                 do {
                     return try stream.producer(vm)
@@ -418,7 +418,7 @@ extension VirtualMachine {
             callback: UInt32,
             onError: Bool
         ) throws -> UInt32 {
-            let stream = try rxStream(arguments[0])
+            let stream = try rxStream(arguments.first ?? 0)
             return streamHandle(owner, NativeRxStream { vm in
                 do {
                     let values = try stream.producer(vm)
@@ -444,7 +444,7 @@ extension VirtualMachine {
             _ owner: String,
             callback: UInt32
         ) throws -> UInt32 {
-            let stream = try rxStream(arguments[0])
+            let stream = try rxStream(arguments.first ?? 0)
             return streamHandle(owner, NativeRxStream { vm in
                 do {
                     let values = try stream.producer(vm)
@@ -458,7 +458,7 @@ extension VirtualMachine {
         }
 
         func blockingValues(_ arguments: [UInt32]) throws -> [UInt32] {
-            try rxStream(arguments[0]).producer(self)
+            try rxStream(arguments.first ?? 0).producer(self)
         }
 
         // MARK: Observable and Flowable

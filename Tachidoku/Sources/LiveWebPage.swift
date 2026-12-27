@@ -186,6 +186,8 @@ final class HostLivePage: NSObject, LiveWebPage, WKNavigationDelegate, WKScriptM
     // MARK: - Answering
 
     func evaluate(_ script: String) -> String {
+        // The script is run on the main thread and this thread waits for its answer.
+        guard !Thread.isMainThread else { return "null" }
         var answer = "null"
         let semaphore = DispatchSemaphore(value: 0)
         DispatchQueue.main.async {
@@ -202,6 +204,7 @@ final class HostLivePage: NSObject, LiveWebPage, WKNavigationDelegate, WKScriptM
     }
 
     func cookies() -> [StoredCookie] {
+        guard !Thread.isMainThread else { return [] }
         var all: [HTTPCookie] = []
         let semaphore = DispatchSemaphore(value: 0)
         DispatchQueue.main.async {

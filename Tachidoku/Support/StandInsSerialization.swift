@@ -496,7 +496,7 @@ extension VirtualMachine {
     func primitiveInt(_ handle: UInt32) -> Int32 {
         guard let text = jsonPrimitiveText(handle) else { return 0 }
         if let value = Int32(text) { return value }
-        if let double = Double(text) { return Int32(double) }
+        if let double = Double(text) { return javaInt32(double) }
         switch text {
         case "true": return 1
         default: return 0
@@ -506,7 +506,7 @@ extension VirtualMachine {
     func primitiveLong(_ handle: UInt32) -> Int64 {
         guard let text = jsonPrimitiveText(handle) else { return 0 }
         if let value = Int64(text) { return value }
-        if let double = Double(text) { return Int64(double) }
+        if let double = Double(text) { return javaInt64(double) }
         return text == "true" ? 1 : 0
     }
 
@@ -561,20 +561,20 @@ extension VirtualMachine {
     }
 
     func intOf(_ handle: UInt32) -> Int32 {
-        if let value = floatBox(handle) { return Int32(value) }
+        if let value = floatBox(handle) { return javaInt32(value) }
         if let box = payload(at: handle, as: NativeBox.self) { return Int32(bitPattern: box.bits) }
         if let box = payload(at: handle, as: NativeLongBox.self) { return Int32(truncatingIfNeeded: box.value) }
-        if let box = payload(at: handle, as: NativeDoubleBox.self) { return Int32(box.value) }
-        if let text = string(at: handle) { return Int32(text) ?? (Double(text).map { Int32($0) } ?? 0) }
+        if let box = payload(at: handle, as: NativeDoubleBox.self) { return javaInt32(box.value) }
+        if let text = string(at: handle) { return Int32(text) ?? javaInt32(Double(text) ?? 0) }
         return 0
     }
 
     func longOf(_ handle: UInt32) -> Int64 {
-        if let value = floatBox(handle) { return Int64(value) }
+        if let value = floatBox(handle) { return javaInt64(value) }
         if let box = payload(at: handle, as: NativeLongBox.self) { return box.value }
-        if let box = payload(at: handle, as: NativeDoubleBox.self) { return Int64(box.value) }
+        if let box = payload(at: handle, as: NativeDoubleBox.self) { return javaInt64(box.value) }
         if let box = payload(at: handle, as: NativeBox.self) { return Int64(Int32(bitPattern: box.bits)) }
-        if let text = string(at: handle) { return Int64(text) ?? (Double(text).map { Int64($0) } ?? 0) }
+        if let text = string(at: handle) { return Int64(text) ?? javaInt64(Double(text) ?? 0) }
         return 0
     }
 

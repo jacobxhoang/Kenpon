@@ -1519,9 +1519,9 @@ extension VirtualMachine {
                 seconds = instant.seconds
                 nanos = instant.nanoseconds
             } else if let temporal = vm.payload(at: handle, as: NativeTemporal.self) {
-                let millis = temporal.millis
-                seconds = Int64((Double(millis) / 1000).rounded(.down))
-                nanos = Int32((millis - seconds * 1000) * 1_000_000)
+                let parts = Self.sweepSplit(millis: temporal.millis)
+                seconds = parts.seconds
+                nanos = parts.nanoseconds
             }
             let date = Date(timeIntervalSince1970: Double(seconds))
             let formatter = ISO8601DateFormatter()
@@ -1553,13 +1553,24 @@ extension VirtualMachine {
         }
     }
 
+    private static func sweepSplit(millis: Int64) -> (seconds: Int64, nanoseconds: Int32) {
+        let divided = millis.quotientAndRemainder(dividingBy: 1000)
+        let seconds = divided.remainder < 0 ? divided.quotient - 1 : divided.quotient
+        let remainder = divided.remainder < 0 ? divided.remainder + 1000 : divided.remainder
+        return (seconds, Int32(remainder * 1_000_000))
+    }
+
     private func sweepInstant(from text: String, fallbackMillis: Int64) -> (seconds: Int64, nanoseconds: Int32) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let value = Int64(trimmed) {
-            let millis = trimmed.count > 12 ? value : value * 1000
-            let seconds = millis >= 0 ? millis / 1000 : (millis - 999) / 1000
-            let remainder = millis - seconds * 1000
-            return (seconds, Int32(remainder * 1_000_000))
+            let scaled: Int64
+            if trimmed.count > 12 {
+                scaled = value
+            } else {
+                let product = value.multipliedReportingOverflow(by: 1000)
+                scaled = product.overflow ? (value < 0 ? .min : .max) : product.partialValue
+            }
+            return Self.sweepSplit(millis: scaled)
         }
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -1569,14 +1580,9 @@ extension VirtualMachine {
             date = formatter.date(from: trimmed)
         }
         if let date {
-            let millis = Int64((date.timeIntervalSince1970 * 1000).rounded())
-            let seconds = millis >= 0 ? millis / 1000 : (millis - 999) / 1000
-            let remainder = millis - seconds * 1000
-            return (seconds, Int32(remainder * 1_000_000))
+            return Self.sweepSplit(millis: javaInt64((date.timeIntervalSince1970 * 1000).rounded()))
         }
-        let seconds = fallbackMillis >= 0 ? fallbackMillis / 1000 : (fallbackMillis - 999) / 1000
-        let remainder = fallbackMillis - seconds * 1000
-        return (seconds, Int32(remainder * 1_000_000))
+        return Self.sweepSplit(millis: fallbackMillis)
     }
 
     // MARK: - Kotlin, time and ranges

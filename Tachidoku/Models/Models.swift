@@ -177,7 +177,9 @@ extension Chapter {
     /// none — some sources leave every chapter at -1.
     var numberText: String {
         guard number.isFinite, number >= 0 else { return "–" }
-        if abs(number.rounded() - number) < 0.001 { return "\(Int(number.rounded()))" }
+        if abs(number.rounded() - number) < 0.001, number < 9_000_000_000_000_000 {
+            return "\(Int(number.rounded()))"
+        }
         return number.formatted(.number.precision(.fractionLength(1...2)))
     }
 }

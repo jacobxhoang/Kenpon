@@ -111,7 +111,7 @@ final class ReadingTime {
 
     /// "2 h 15 min", "45 min", or "30 s" — the way Mihon's statistics writes a length of time.
     static func formatted(_ seconds: Double) -> String {
-        let total = max(Int(seconds.rounded()), 0)
+        let total = seconds.isFinite ? max(Int(seconds.rounded()), 0) : 0
         let hours = total / 3600
         let minutes = (total % 3600) / 60
         if hours > 0 {

@@ -84,7 +84,7 @@ struct TrackerLink: Codable, Hashable {
 extension TrackerLink {
     /// The chapter progress a chapter number stands for, or nil when the source gave none.
     static func chapterProgress(_ number: Double) -> Int? {
-        guard number.isFinite, number >= 0 else { return nil }
+        guard number.isFinite, number >= 0, number <= 9_007_199_254_740_991 else { return nil }
         return Int(number.rounded(.down))
     }
 

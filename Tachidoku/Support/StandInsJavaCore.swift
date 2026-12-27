@@ -1619,25 +1619,25 @@ extension VirtualMachine {
                 if owner == "java.lang.Double" {
                     return .int(vm.intOf(vm.handle(args, 0)))
                 }
-                return .int(Int32(vm.broadFloatValue(vm.handle(args, 0))))
+                return .int(javaInt32(vm.broadFloatValue(vm.handle(args, 0))))
             }
             register("\(owner).longValue()J") { vm, args in
                 if owner == "java.lang.Double" {
                     return .long(vm.longOf(vm.handle(args, 0)))
                 }
-                return .long(Int64(vm.broadFloatValue(vm.handle(args, 0))))
+                return .long(javaInt64(vm.broadFloatValue(vm.handle(args, 0))))
             }
             register("\(owner).byteValue()B") { vm, args in
                 let value: Double = owner == "java.lang.Double"
                     ? vm.doubleOf(vm.handle(args, 0))
                     : Double(vm.broadFloatValue(vm.handle(args, 0)))
-                return .int(Int32(Int8(truncatingIfNeeded: Int64(value))))
+                return .int(Int32(Int8(truncatingIfNeeded: javaInt64(value))))
             }
             register("\(owner).shortValue()S") { vm, args in
                 let value: Double = owner == "java.lang.Double"
                     ? vm.doubleOf(vm.handle(args, 0))
                     : Double(vm.broadFloatValue(vm.handle(args, 0)))
-                return .int(Int32(Int16(truncatingIfNeeded: Int64(value))))
+                return .int(Int32(Int16(truncatingIfNeeded: javaInt64(value))))
             }
             let simple = owner == "java.lang.Double" ? "Double" : "Float"
             register("\(owner).compareTo(Ljava/lang/\(simple);)I") { vm, args in
@@ -1894,6 +1894,7 @@ extension VirtualMachine {
         register("java.lang.Math.floorDiv(II)I") { vm, args in
             let left = vm.int(args, 0), right = vm.int(args, 1)
             guard right != 0 else { throw InterpreterError.javaException("ArithmeticException: / by zero") }
+            if left == .min, right == -1 { return .int(left) }
             let quotient = left / right
             let remainder = left % right
             return .int((remainder != 0 && ((left ^ right) < 0)) ? quotient - 1 : quotient)
@@ -1901,12 +1902,14 @@ extension VirtualMachine {
         register("java.lang.Math.floorMod(II)I") { vm, args in
             let left = vm.int(args, 0), right = vm.int(args, 1)
             guard right != 0 else { throw InterpreterError.javaException("ArithmeticException: / by zero") }
+            if left == .min, right == -1 { return .int(0) }
             let remainder = left % right
             return .int((remainder != 0 && ((remainder ^ right) < 0)) ? remainder + right : remainder)
         }
         register("java.lang.Math.floorDiv(JJ)J") { vm, args in
             let left = vm.long(args, 0), right = vm.long(args, 2)
             guard right != 0 else { throw InterpreterError.javaException("ArithmeticException: / by zero") }
+            if left == .min, right == -1 { return .long(left) }
             let quotient = left / right
             let remainder = left % right
             return .long((remainder != 0 && ((left ^ right) < 0)) ? quotient - 1 : quotient)
@@ -1914,6 +1917,7 @@ extension VirtualMachine {
         register("java.lang.Math.floorMod(JJ)J") { vm, args in
             let left = vm.long(args, 0), right = vm.long(args, 2)
             guard right != 0 else { throw InterpreterError.javaException("ArithmeticException: / by zero") }
+            if left == .min, right == -1 { return .long(0) }
             let remainder = left % right
             return .long((remainder != 0 && ((remainder ^ right) < 0)) ? remainder + right : remainder)
         }

@@ -4268,8 +4268,8 @@ extension VirtualMachine {
         // java.lang.Math and the time helpers around it.
         register("java.lang.Math.abs(D)D") { vm, args in .double(abs(vm.double(args, 0))) }
         register("java.lang.Math.abs(F)F") { vm, args in .float(abs(Float(bitPattern: vm.handle(args, 0)))) }
-        register("java.lang.Math.abs(I)I") { vm, args in .int(abs(vm.int(args, 0))) }
-        register("java.lang.Math.abs(J)J") { vm, args in .long(abs(vm.long(args, 0))) }
+        register("java.lang.Math.abs(I)I") { vm, args in .int(javaAbs(vm.int(args, 0))) }
+        register("java.lang.Math.abs(J)J") { vm, args in .long(javaAbs(vm.long(args, 0))) }
         register("java.lang.Math.min(II)I") { vm, args in .int(min(vm.int(args, 0), vm.int(args, 1))) }
         register("java.lang.Math.max(II)I") { vm, args in .int(max(vm.int(args, 0), vm.int(args, 1))) }
         register("java.lang.Math.min(DD)D") { vm, args in .double(min(vm.double(args, 0), vm.double(args, 2))) }
@@ -4281,8 +4281,10 @@ extension VirtualMachine {
         register("java.lang.Math.ceil(D)D") { vm, args in .double(Foundation.ceil(vm.double(args, 0))) }
         register("java.lang.Math.floor(D)D") { vm, args in .double(Foundation.floor(vm.double(args, 0))) }
         register("java.lang.Math.rint(D)D") { vm, args in .double(Foundation.rint(vm.double(args, 0))) }
-        register("java.lang.Math.round(D)J") { vm, args in .long(Int64(vm.double(args, 0).rounded())) }
-        register("java.lang.Math.round(F)I") { vm, args in .int(Int32(Float(bitPattern: vm.handle(args, 0)).rounded())) }
+        register("java.lang.Math.round(D)J") { vm, args in .long(javaRound(vm.double(args, 0))) }
+        register("java.lang.Math.round(F)I") { vm, args in
+            .int(javaRound(Float(bitPattern: vm.handle(args, 0))))
+        }
         register("java.lang.Math.sqrt(D)D") { vm, args in .double(Foundation.sqrt(vm.double(args, 0))) }
         register("java.lang.Math.pow(DD)D") { vm, args in .double(Foundation.pow(vm.double(args, 0), vm.double(args, 2))) }
         register("java.lang.Math.log(D)D") { vm, args in .double(Foundation.log(vm.double(args, 0))) }
@@ -4300,9 +4302,12 @@ extension VirtualMachine {
             return .double(value == 0 ? 0 : (value > 0 ? 1 : -1))
         }
         register("java.lang.Math.floorDiv(II)I") { vm, args in
-            let left = Int(vm.int(args, 0)), right = Int(vm.int(args, 1))
+            let left = vm.int(args, 0), right = vm.int(args, 1)
             guard right != 0 else { throw InterpreterError.javaException("ArithmeticException: / by zero") }
-            return .int(Int32(left / right))
+            if left == .min, right == -1 { return .int(left) }
+            let quotient = left / right
+            let remainder = left % right
+            return .int((remainder != 0 && ((left ^ right) < 0)) ? quotient - 1 : quotient)
         }
         for name in ["ceil", "floor", "round", "sqrt", "log", "log10", "abs"] {
             register("kotlin.math.MathKt.\(name)(D)D") { vm, args in
@@ -4321,8 +4326,8 @@ extension VirtualMachine {
             }
         }
         register("kotlin.math.MathKt.pow(DD)D") { vm, args in .double(Foundation.pow(vm.double(args, 0), vm.double(args, 2))) }
-        register("kotlin.math.MathKt.roundToInt(D)I") { vm, args in .int(Int32(vm.double(args, 0).rounded())) }
-        register("kotlin.math.MathKt.roundToLong(D)J") { vm, args in .long(Int64(vm.double(args, 0).rounded())) }
+        register("kotlin.math.MathKt.roundToInt(D)I") { vm, args in .int(javaRoundToInt(vm.double(args, 0))) }
+        register("kotlin.math.MathKt.roundToLong(D)J") { vm, args in .long(javaRound(vm.double(args, 0))) }
         register("java.time.format.DateTimeFormatterBuilder.parseDefaulting(Ljava/time/temporal/TemporalField;J)Ljava/time/format/DateTimeFormatterBuilder;") { vm, args in
             .object(vm.handle(args, 0))
         }

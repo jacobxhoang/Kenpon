@@ -24,6 +24,9 @@ final class WebChallenge {
     /// shown over the app for the reader to pass, and the page it comes to is
     /// the answer.
     func solve(url: String, userAgent: String) -> WebChallengeResult? {
+        // The work runs on the main actor while this thread waits, so waiting on the main
+        // thread would deadlock.
+        guard !Thread.isMainThread else { return nil }
         guard let address = URL(string: url) else { return nil }
         let box = OutcomeBox()
         let done = DispatchSemaphore(value: 0)
@@ -61,6 +64,7 @@ final class WebChallenge {
         headers: [String: String],
         body: Data?
     ) -> WebChallengeFetched? {
+        guard !Thread.isMainThread else { return nil }
         guard let address = URL(string: url) else { return nil }
         let request = WebChallengeFetchRequest(
             url: url,
