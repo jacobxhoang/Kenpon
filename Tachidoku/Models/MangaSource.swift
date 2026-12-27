@@ -144,6 +144,8 @@ extension MangaSource {
     /// Where a title lives on the site, when the app can tell: used for Share and for opening
     /// it in a browser.
     func webURL(for manga: Manga) -> URL? { nil }
+    /// The site's home address, for signing in or passing a browser check in the in-app browser.
+    func websiteURL() async -> URL? { nil }
     func subSources() async throws -> [SubSource] { [] }
     func popular(in subSource: String) async throws -> [Manga] { [] }
     func latest(in subSource: String) async throws -> [Manga] { try await popular(in: subSource) }

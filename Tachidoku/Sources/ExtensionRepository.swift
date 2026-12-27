@@ -208,8 +208,8 @@ final class ExtensionRepositories {
             }
         }
 
-        let known = Set(repositories.map(\.id))
-        let additions = loaded.0.filter { !known.contains($0.id) }
+        var seen = Set(repositories.map(\.id))
+        let additions = loaded.0.filter { seen.insert($0.id).inserted }
         guard !additions.isEmpty else { return }
         repositories.append(contentsOf: additions)
         packageIndex = nil

@@ -63,6 +63,25 @@ final class NativeJson {
         }
     }
 
+    func sameValue(as other: NativeJson, vm: VirtualMachine) -> Bool {
+        guard kind == other.kind else { return false }
+        switch kind {
+        case .object:
+            guard members.count == other.members.count else { return false }
+            return members.allSatisfy { member in
+                guard let value = other.member(member.key) else { return false }
+                return vm.sameInstance(member.value, value)
+            }
+        case .array:
+            guard elements.count == other.elements.count else { return false }
+            return zip(elements, other.elements).allSatisfy { vm.sameInstance($0, $1) }
+        case .string: return string == other.string
+        case .number: return number == other.number
+        case .boolean: return boolean == other.boolean
+        case .null: return true
+        }
+    }
+
     func member(_ key: String) -> UInt32? {
         members.first(where: { $0.key == key })?.value
     }
@@ -91,8 +110,18 @@ final class NativeSerialDescriptor {
     var elements: [(name: String, optional: Bool)] = []
     /// The descriptors of the elements, where the runtime made them itself.
     var elementDescriptors: [UInt32] = []
-    /// 0 for a class, 1 for an object, 2 for a list, and so on.
+    /// The annotations pushed onto each element, in the order they were added.
+    var elementAnnotations: [[UInt32]] = []
+    /// Alternate JSON names each element accepts (@JsonNames).
+    var elementAlternateNames: [[String]] = []
+    /// The annotations pushed onto the descriptor itself.
+    var annotations: [UInt32] = []
+    /// The generated serializer that owns this descriptor, when one does.
+    var serializer: UInt32 = 0
+    /// 0 for a class, 1 for an object, 2 for a list, 3 for a primitive, and so on.
     var kind: Int = 0
+    /// The primitive kind's name (STRING, INT and the rest) for a primitive descriptor.
+    var primitiveKind: String?
 
     init(name: String) {
         self.name = name
@@ -103,8 +132,16 @@ final class NativeSerialDescriptor {
         if elementDescriptors.count < elements.count {
             elementDescriptors += Array(repeating: 0, count: elements.count - elementDescriptors.count)
         }
+        if elementAnnotations.count < elements.count {
+            elementAnnotations += Array(repeating: [], count: elements.count - elementAnnotations.count)
+        }
+        if elementAlternateNames.count < elements.count {
+            elementAlternateNames += Array(repeating: [], count: elements.count - elementAlternateNames.count)
+        }
         elements.append((name, optional))
         elementDescriptors.append(descriptor)
+        elementAnnotations.append([])
+        elementAlternateNames.append([])
     }
 }
 
@@ -339,6 +376,23 @@ extension VirtualMachine {
         return []
     }
 
+    /// The string-array annotations a generated descriptor stores (a @JsonNames annotation).
+    func serializationStringArrayFields(of annotation: UInt32) -> [String] {
+        guard case .instance(let instance)? = object(at: annotation) else { return [] }
+        var names: [String] = []
+        for value in instance.fields.allValues {
+            let candidate = UInt32(truncatingIfNeeded: value)
+            guard candidate != 0,
+                  case .array(let array)? = object(at: candidate),
+                  array.typeDescriptor.contains("String;")
+            else { continue }
+            for word in array.words {
+                if let text = string(at: word) { names.append(text) }
+            }
+        }
+        return names
+    }
+
     /// Reads an element with a serializer, whether the extension wrote the
     /// serializer or the library did.
     func decodeSerializable(_ serializer: UInt32, element: UInt32) throws -> RuntimeValue {
@@ -400,7 +454,14 @@ extension VirtualMachine {
               let object = jsonElement(at: parent.element),
               object.kind == .object
         else { return (0, name) }
-        return (object.member(name) ?? 0, name)
+        if let found = object.member(name) { return (found, name) }
+        if let descriptor = payload(at: descriptorHandle, as: NativeSerialDescriptor.self),
+           descriptor.elementAlternateNames.indices.contains(fieldIndex) {
+            for alternate in descriptor.elementAlternateNames[fieldIndex] {
+                if let found = object.member(alternate) { return (found, name) }
+            }
+        }
+        return (0, name)
     }
 
     /// The member name of a field being written.
@@ -615,7 +676,7 @@ extension VirtualMachine {
         register("kotlin.jvm.internal.PropertyReference0Impl.<init>(Ljava/lang/Object;Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V") { vm, args in
             let handle = vm.handle(args, 0)
             guard handle != 0 else { throw InterpreterError.nullReference("PropertyReference0Impl.<init>") }
-            vm.foreign[handle] = NSNull()
+            vm.foreign[handle] = NativePropertyRefName(vm.text(args, 3))
             try bindReceiver(vm.handle(args, 1), on: handle, in: vm)
             return .void
         }
@@ -795,7 +856,7 @@ extension VirtualMachine {
                 register("\(owner).\(method)()\(returnType)") { vm, args in
                     let handle = vm.handle(args, 0)
                     let optional = method.hasSuffix("OrNull")
-                    guard let json = vm.jsonElement(at: handle), json.kind == .string || json.kind == .number || json.kind == .boolean else {
+                    guard let json = vm.jsonElement(at: handle), json.kind == .string || json.kind == .number || json.kind == .boolean || json.kind == .null else {
                         return optional ? .object(0) : .int(0)
                     }
                     switch kind {
@@ -855,7 +916,7 @@ extension VirtualMachine {
         ] {
             register("kotlinx.serialization.json.JsonElementKt.\(method)(Lkotlinx/serialization/json/JsonPrimitive;)\(returnType)") { vm, args in
                 let handle = vm.handle(args, 0)
-                guard let json = vm.jsonElement(at: handle), json.kind == .string || json.kind == .number || json.kind == .boolean else {
+                guard let json = vm.jsonElement(at: handle), json.kind == .string || json.kind == .number || json.kind == .boolean || json.kind == .null else {
                     return method.hasSuffix("OrNull") ? .object(0) : .int(0)
                 }
                 switch method {
@@ -899,7 +960,7 @@ extension VirtualMachine {
         }
         register("kotlinx.serialization.json.JsonElementKt.getJsonPrimitive(Lkotlinx/serialization/json/JsonElement;)Lkotlinx/serialization/json/JsonPrimitive;") { vm, args in
             let handle = vm.handle(args, 0)
-            guard let json = vm.jsonElement(at: handle), json.kind == .string || json.kind == .number || json.kind == .boolean else { return .object(0) }
+            guard let json = vm.jsonElement(at: handle), json.kind == .string || json.kind == .number || json.kind == .boolean || json.kind == .null else { return .object(0) }
             return .object(handle)
         }
         register("kotlinx.serialization.json.JsonElementKt.getJsonNull(Lkotlinx/serialization/json/JsonElement;)Lkotlinx/serialization/json/JsonNull;") { vm, args in
@@ -1394,13 +1455,18 @@ extension VirtualMachine {
         }
         register("\(decoder).decodeElementIndex(\(descriptorType))I") { vm, args in
             let payload = try vm.jsonDecoder(args, 0, "decodeElementIndex")
-            let names = vm.descriptorNames(vm.handle(args, 1))
+            let descriptorHandle = vm.handle(args, 1)
+            let names = vm.descriptorNames(descriptorHandle)
+            let descriptor = vm.payload(at: descriptorHandle, as: NativeSerialDescriptor.self)
             guard let object = vm.jsonElement(at: payload.element), object.kind == .object else {
                 return .int(-1)
             }
             var index = payload.lastIndex + 1
             while index < names.count {
-                if object.member(names[index]) != nil {
+                let alternates = descriptor?.elementAlternateNames.indices.contains(index) == true
+                    ? descriptor!.elementAlternateNames[index]
+                    : []
+                if object.member(names[index]) != nil || alternates.contains(where: { object.member($0) != nil }) {
                     payload.lastIndex = index
                     return .int(Int32(index))
                 }
@@ -1711,9 +1777,25 @@ extension VirtualMachine {
         let charType = "kotlinx.serialization.internal.CharSerializer"
         let unitType = "kotlinx.serialization.internal.UnitSerializer"
 
+        func primitiveDeserialize(
+            _ vm: VirtualMachine,
+            _ args: [UInt32],
+            method: String,
+            descriptor: String,
+            json: (NativeJsonDecoder) -> RuntimeValue
+        ) throws -> RuntimeValue {
+            let decoder = vm.handle(args, 1)
+            if let payload = vm.payload(at: decoder, as: NativeJsonDecoder.self) {
+                return json(payload)
+            }
+            let value = try vm.call(method: method, descriptor: descriptor, on: decoder).value
+            return .object(vm.runtimeHandle(value))
+        }
+
         register("\(stringType).deserialize\(decoderType)") { vm, args in
-            let payload = try vm.jsonDecoder(args, 1, "StringSerializer.deserialize")
-            return .object(vm.stringHandle(vm.elementText(payload.element)))
+            try primitiveDeserialize(vm, args, method: "decodeString", descriptor: "()Ljava/lang/String;") { payload in
+                .object(vm.stringHandle(vm.elementText(payload.element)))
+            }
         }
         register("\(stringType).serialize\(encoderType)") { vm, args in
             let payload = try vm.jsonEncoder(args, 1, "StringSerializer.serialize")
@@ -1721,8 +1803,9 @@ extension VirtualMachine {
             return .void
         }
         register("\(intType).deserialize\(decoderType)") { vm, args in
-            let payload = try vm.jsonDecoder(args, 1, "IntSerializer.deserialize")
-            return .object(vm.boxedInt(vm.elementInt(payload.element)))
+            try primitiveDeserialize(vm, args, method: "decodeInt", descriptor: "()I") { payload in
+                .object(vm.boxedInt(vm.elementInt(payload.element)))
+            }
         }
         register("\(intType).serialize\(encoderType)") { vm, args in
             let payload = try vm.jsonEncoder(args, 1, "IntSerializer.serialize")
@@ -1730,8 +1813,9 @@ extension VirtualMachine {
             return .void
         }
         register("\(longType).deserialize\(decoderType)") { vm, args in
-            let payload = try vm.jsonDecoder(args, 1, "LongSerializer.deserialize")
-            return .object(vm.boxedLong(vm.elementLong(payload.element)))
+            try primitiveDeserialize(vm, args, method: "decodeLong", descriptor: "()J") { payload in
+                .object(vm.boxedLong(vm.elementLong(payload.element)))
+            }
         }
         register("\(longType).serialize\(encoderType)") { vm, args in
             let payload = try vm.jsonEncoder(args, 1, "LongSerializer.serialize")
@@ -1739,8 +1823,9 @@ extension VirtualMachine {
             return .void
         }
         register("\(doubleType).deserialize\(decoderType)") { vm, args in
-            let payload = try vm.jsonDecoder(args, 1, "DoubleSerializer.deserialize")
-            return .object(vm.boxedDouble(vm.elementDouble(payload.element)))
+            try primitiveDeserialize(vm, args, method: "decodeDouble", descriptor: "()D") { payload in
+                .object(vm.boxedDouble(vm.elementDouble(payload.element)))
+            }
         }
         register("\(doubleType).serialize\(encoderType)") { vm, args in
             let payload = try vm.jsonEncoder(args, 1, "DoubleSerializer.serialize")
@@ -1748,8 +1833,9 @@ extension VirtualMachine {
             return .void
         }
         register("\(floatType).deserialize\(decoderType)") { vm, args in
-            let payload = try vm.jsonDecoder(args, 1, "FloatSerializer.deserialize")
-            return .object(vm.boxedFloat(Float(vm.elementDouble(payload.element))))
+            try primitiveDeserialize(vm, args, method: "decodeFloat", descriptor: "()F") { payload in
+                .object(vm.boxedFloat(Float(vm.elementDouble(payload.element))))
+            }
         }
         register("\(floatType).serialize\(encoderType)") { vm, args in
             let payload = try vm.jsonEncoder(args, 1, "FloatSerializer.serialize")
@@ -1757,8 +1843,9 @@ extension VirtualMachine {
             return .void
         }
         register("\(booleanType).deserialize\(decoderType)") { vm, args in
-            let payload = try vm.jsonDecoder(args, 1, "BooleanSerializer.deserialize")
-            return .object(vm.boxedBoolean(vm.elementBoolean(payload.element)))
+            try primitiveDeserialize(vm, args, method: "decodeBoolean", descriptor: "()Z") { payload in
+                .object(vm.boxedBoolean(vm.elementBoolean(payload.element)))
+            }
         }
         register("\(booleanType).serialize\(encoderType)") { vm, args in
             let payload = try vm.jsonEncoder(args, 1, "BooleanSerializer.serialize")
@@ -1766,8 +1853,9 @@ extension VirtualMachine {
             return .void
         }
         register("\(shortType).deserialize\(decoderType)") { vm, args in
-            let payload = try vm.jsonDecoder(args, 1, "ShortSerializer.deserialize")
-            return .object(vm.boxedInt(Int32(Int16(truncatingIfNeeded: vm.elementInt(payload.element)))))
+            try primitiveDeserialize(vm, args, method: "decodeShort", descriptor: "()S") { payload in
+                .object(vm.boxedInt(Int32(Int16(truncatingIfNeeded: vm.elementInt(payload.element)))))
+            }
         }
         register("\(shortType).serialize\(encoderType)") { vm, args in
             let payload = try vm.jsonEncoder(args, 1, "ShortSerializer.serialize")
@@ -1775,8 +1863,9 @@ extension VirtualMachine {
             return .void
         }
         register("\(byteType).deserialize\(decoderType)") { vm, args in
-            let payload = try vm.jsonDecoder(args, 1, "ByteSerializer.deserialize")
-            return .object(vm.boxedInt(Int32(Int8(truncatingIfNeeded: vm.elementInt(payload.element)))))
+            try primitiveDeserialize(vm, args, method: "decodeByte", descriptor: "()B") { payload in
+                .object(vm.boxedInt(Int32(Int8(truncatingIfNeeded: vm.elementInt(payload.element)))))
+            }
         }
         register("\(byteType).serialize\(encoderType)") { vm, args in
             let payload = try vm.jsonEncoder(args, 1, "ByteSerializer.serialize")
@@ -1784,6 +1873,10 @@ extension VirtualMachine {
             return .void
         }
         register("\(charType).deserialize\(decoderType)") { vm, args in
+            if vm.payload(at: vm.handle(args, 1), as: NativeJsonDecoder.self) == nil {
+                let value = try vm.call(method: "decodeChar", descriptor: "()C", on: vm.handle(args, 1)).value
+                return .object(vm.runtimeHandle(value))
+            }
             let payload = try vm.jsonDecoder(args, 1, "CharSerializer.deserialize")
             return .int(vm.elementChar(payload.element))
         }
@@ -1797,6 +1890,24 @@ extension VirtualMachine {
             .object(vm.runtimeInstance("kotlin.Unit"))
         }
         register("\(unitType).serialize\(encoderType)") { _, _ in .void }
+        for (owner, name, primitive) in [
+            (stringType, "kotlin.String", "STRING"),
+            (intType, "kotlin.Int", "INT"),
+            (longType, "kotlin.Long", "LONG"),
+            (doubleType, "kotlin.Double", "DOUBLE"),
+            (floatType, "kotlin.Float", "FLOAT"),
+            (booleanType, "kotlin.Boolean", "BOOLEAN"),
+            (shortType, "kotlin.Short", "SHORT"),
+            (byteType, "kotlin.Byte", "BYTE"),
+            (charType, "kotlin.Char", "CHAR"),
+        ] {
+            register("\(owner).getDescriptor()Lkotlinx/serialization/descriptors/SerialDescriptor;") { vm, _ in
+                let descriptor = NativeSerialDescriptor(name: name)
+                descriptor.kind = 3
+                descriptor.primitiveKind = primitive
+                return .object(vm.allocateForeign("kotlinx.serialization.descriptors.SerialDescriptor", descriptor))
+            }
+        }
 
         // Lists, sets and maps of serializable things.
         let listType = "kotlinx.serialization.internal.ArrayListSerializer"
@@ -1881,7 +1992,9 @@ extension VirtualMachine {
                         } else {
                             valueHandle = member.value
                         }
-                        map.entries[vm.textOf(keyHandle)] = valueHandle
+                        let key = vm.mapKey(keyHandle)
+                        map.entries[key] = valueHandle
+                        if vm.string(at: keyHandle) == nil { map.keyHandles[key] = keyHandle }
                     }
                 }
                 return .object(vm.allocateForeign("java.util.LinkedHashMap", map))
@@ -1893,7 +2006,7 @@ extension VirtualMachine {
                 let resultHandle = vm.allocateForeign("kotlinx.serialization.json.JsonObject", result)
                 if let map = vm.payload(at: vm.handle(args, 2), as: NativeMap.self) {
                     for entry in map.entries {
-                        var keyHandle: UInt32 = vm.stringHandle(entry.key)
+                        var keyHandle: UInt32 = map.keyHandles[entry.key] ?? vm.stringHandle(entry.key)
                         if let keySerializer = box?.first, keySerializer != 0 {
                             keyHandle = try vm.encodeSerializable(keySerializer, value: keyHandle)
                         }
@@ -1919,6 +2032,35 @@ extension VirtualMachine {
             if let json = vm.jsonElement(at: payload.element), json.kind == .null { return .object(0) }
             let inner = vm.payload(at: vm.handle(args, 0), as: NativeSerializerBox.self)?.first ?? 0
             return try vm.decodeSerializable(inner, element: payload.element)
+        }
+        register("\(nullable).getDescriptor()Lkotlinx/serialization/descriptors/SerialDescriptor;") { vm, args in
+            let inner = vm.payload(at: vm.handle(args, 0), as: NativeSerializerBox.self)?.first ?? 0
+            if inner != 0,
+               let outcome = try? vm.call(
+                    method: "getDescriptor",
+                    descriptor: "()Lkotlinx/serialization/descriptors/SerialDescriptor;",
+                    on: inner
+               ),
+               case .object(let descriptor) = outcome.value, descriptor != 0 {
+                return .object(descriptor)
+            }
+            let descriptor = NativeSerialDescriptor(name: "kotlinx.serialization.internal.NullableSerializer")
+            descriptor.kind = 1
+            return .object(vm.allocateForeign("kotlinx.serialization.descriptors.SerialDescriptor", descriptor))
+        }
+        for owner in ["kotlinx.serialization.BinaryFormat", "kotlinx.serialization.protobuf.ProtoBuf"] {
+            register("\(owner).encodeToByteArray(Lkotlinx/serialization/SerializationStrategy;Ljava/lang/Object;)[B") { vm, args in
+                let element = try vm.encodeSerializable(vm.handle(args, 1), value: vm.handle(args, 2))
+                return .object(vm.byteArray(Data(vm.jsonText(from: element).utf8)))
+            }
+            register("\(owner).decodeFromByteArray(Lkotlinx/serialization/DeserializationStrategy;[B)Ljava/lang/Object;") { vm, args in
+                var bytes: [UInt8] = []
+                if case .array(let array)? = vm.object(at: vm.handle(args, 2)) {
+                    bytes = array.words.map { UInt8(truncatingIfNeeded: $0) }
+                }
+                let text = String(decoding: bytes, as: UTF8.self)
+                return try vm.decodeSerializable(vm.handle(args, 1), element: try vm.jsonHandle(fromText: text))
+            }
         }
         register("\(nullable).serialize\(encoderType)") { vm, args in
             let encoder = try vm.jsonEncoder(args, 1, "NullableSerializer.serialize")
@@ -2136,7 +2278,9 @@ extension VirtualMachine {
             guard vm.handle(args, 0) != 0 else {
                 throw InterpreterError.nullReference("PluginGeneratedSerialDescriptor.<init>")
             }
-            vm.foreign[vm.handle(args, 0)] = NativeSerialDescriptor(name: vm.text(args, 1))
+            let descriptor = NativeSerialDescriptor(name: vm.text(args, 1))
+            descriptor.serializer = vm.handle(args, 2)
+            vm.foreign[vm.handle(args, 0)] = descriptor
             return .void
         }
         register("\(generated).addElement(Ljava/lang/String;Z)V") { vm, args in
@@ -2151,11 +2295,36 @@ extension VirtualMachine {
             }
             return .void
         }
-        // The annotations a generated descriptor carries — @SerialName, @JsonNames and
-        // the rest — are not modelled: adding them must not stop the class's setup, or
-        // the descriptor field would stay empty and every decoded shape would look bare.
-        register("\(generated).pushAnnotation(Ljava/lang/annotation/Annotation;)V") { _, _ in .void }
-        register("\(generated).pushClassAnnotation(Ljava/lang/annotation/Annotation;)V") { _, _ in .void }
+        // The annotations a generated descriptor carries — @ProtoNumber on a field and
+        // @SerialName and the rest — are kept, so a decoder that reads them sees them.
+        register("\(generated).pushAnnotation(Ljava/lang/annotation/Annotation;)V") { vm, args in
+            if let descriptor = vm.payload(at: vm.handle(args, 0), as: NativeSerialDescriptor.self) {
+                let annotation = vm.handle(args, 1)
+                if descriptor.elementAnnotations.isEmpty {
+                    descriptor.annotations.append(annotation)
+                } else {
+                    let index = descriptor.elementAnnotations.count - 1
+                    descriptor.elementAnnotations[index].append(annotation)
+                    let names = vm.serializationStringArrayFields(of: annotation)
+                    if !names.isEmpty {
+                        if descriptor.elementAlternateNames.count <= index {
+                            descriptor.elementAlternateNames += Array(
+                                repeating: [],
+                                count: index + 1 - descriptor.elementAlternateNames.count
+                            )
+                        }
+                        descriptor.elementAlternateNames[index] += names
+                    }
+                }
+            }
+            return .void
+        }
+        register("\(generated).pushClassAnnotation(Ljava/lang/annotation/Annotation;)V") { vm, args in
+            if let descriptor = vm.payload(at: vm.handle(args, 0), as: NativeSerialDescriptor.self) {
+                descriptor.annotations.append(vm.handle(args, 1))
+            }
+            return .void
+        }
         for owner in [generated, "kotlinx.serialization.descriptors.SerialDescriptor"] {
             register("\(owner).getElementsCount()I") { vm, args in
                 guard let descriptor = vm.descriptor(args, 0) else { return .int(0) }
@@ -2178,6 +2347,34 @@ extension VirtualMachine {
                 if descriptor.elementDescriptors.indices.contains(index), descriptor.elementDescriptors[index] != 0 {
                     return .object(descriptor.elementDescriptors[index])
                 }
+                if descriptor.serializer != 0,
+                   let outcome = try? vm.call(
+                       method: "childSerializers",
+                       descriptor: "()[Lkotlinx/serialization/KSerializer;",
+                       on: descriptor.serializer
+                   ),
+                   case .object(let arrayHandle) = outcome.value,
+                   case .array(let array)? = vm.object(at: arrayHandle),
+                   array.words.indices.contains(index) {
+                    let child = array.words[index]
+                    if child != 0,
+                       let descriptorOutcome = try? vm.call(
+                           method: "getDescriptor",
+                           descriptor: "()Lkotlinx/serialization/descriptors/SerialDescriptor;",
+                           on: child
+                       ),
+                       case .object(let childDescriptor) = descriptorOutcome.value,
+                       childDescriptor != 0 {
+                        if descriptor.elementDescriptors.count <= index {
+                            descriptor.elementDescriptors += Array(
+                                repeating: 0,
+                                count: index + 1 - descriptor.elementDescriptors.count
+                            )
+                        }
+                        descriptor.elementDescriptors[index] = childDescriptor
+                        return .object(childDescriptor)
+                    }
+                }
                 // An element the runtime does not model (a string, a number):
                 // answer with a descriptor that is not nullable, as theirs are not.
                 guard descriptor.elements.indices.contains(index) else { return .object(0) }
@@ -2196,16 +2393,37 @@ extension VirtualMachine {
                 guard let descriptor = vm.descriptor(args, 0) else { return .object(vm.stringHandle("")) }
                 return .object(vm.stringHandle(descriptor.name))
             }
-            register("\(owner).getKind()Lkotlinx/serialization/descriptors/SerialKind;") { vm, _ in
-                .object(vm.enumConstant(owner: "kotlinx.serialization.descriptors.SerialKind", names: ["CLASS"], wanted: "CLASS"))
+            register("\(owner).getKind()Lkotlinx/serialization/descriptors/SerialKind;") { vm, args in
+                guard let descriptor = vm.descriptor(args, 0) else {
+                    return .object(vm.singleton(of: "kotlinx.serialization.descriptors.StructureKind$CLASS"))
+                }
+                if descriptor.kind == 3 {
+                    let primitive = descriptor.primitiveKind ?? "STRING"
+                    return .object(vm.singleton(of: "kotlinx.serialization.descriptors.PrimitiveKind$\(primitive)"))
+                }
+                let name: String
+                switch descriptor.kind {
+                case 1: name = "StructureKind$OBJECT"
+                case 2: name = "StructureKind$LIST"
+                case 4: name = "StructureKind$MAP"
+                default: name = "StructureKind$CLASS"
+                }
+                return .object(vm.singleton(of: "kotlinx.serialization.descriptors." + name))
             }
-            register("\(owner).getAnnotations()Ljava/util/List;") { vm, _ in
-                .object(vm.listHandle([]))
+            register("\(owner).getAnnotations()Ljava/util/List;") { vm, args in
+                guard let descriptor = vm.descriptor(args, 0) else { return .object(vm.listHandle([])) }
+                return .object(vm.listHandle(descriptor.annotations))
             }
-            register("\(owner).getElementAnnotations(I)Ljava/util/List;") { vm, _ in
-                .object(vm.listHandle([]))
+            register("\(owner).getElementAnnotations(I)Ljava/util/List;") { vm, args in
+                guard let descriptor = vm.descriptor(args, 0) else { return .object(vm.listHandle([])) }
+                let index = Int(vm.int(args, 1))
+                guard descriptor.elementAnnotations.indices.contains(index) else {
+                    return .object(vm.listHandle([]))
+                }
+                return .object(vm.listHandle(descriptor.elementAnnotations[index]))
             }
             register("\(owner).isNullable()Z") { _, _ in .int(0) }
+            register("\(owner).isInline()Z") { _, _ in .int(0) }
             register("\(owner).toString()Ljava/lang/String;") { vm, args in
                 guard let descriptor = vm.descriptor(args, 0) else { return .object(vm.stringHandle("")) }
                 return .object(vm.stringHandle(descriptor.name))

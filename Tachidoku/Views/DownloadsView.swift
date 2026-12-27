@@ -14,6 +14,7 @@ struct DownloadsView: View {
     var mangaTitle: String? = nil
 
     @Environment(AppStore.self) private var store
+    @Environment(\.appTheme) private var theme
 
     @State private var showsRemoveAllDialog = false
     @State private var showsRemoveReadDialog = false
@@ -57,6 +58,7 @@ struct DownloadsView: View {
                 list
             }
         }
+        .themedScreenBackground()
         .navigationTitle("Downloads")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -77,6 +79,8 @@ struct DownloadsView: View {
                             }
                             .disabled(!downloaded.contains { entry in
                                 store.readChapters.contains("\(entry.mangaID)|\(entry.chapterURL)")
+                                    && (store.settings.aidoku.allowsDeletingBookmarkedChapters
+                                        || !store.bookmarkedChapters.contains(entry.key))
                             })
 
                             Button("Remove all downloads", systemImage: "trash", role: .destructive) {
@@ -124,6 +128,7 @@ struct DownloadsView: View {
 
     private var list: some View {
         List {
+            Group {
             if !pending.isEmpty {
                 Section("In progress") {
                     ForEach(pending) { item in
@@ -138,7 +143,7 @@ struct DownloadsView: View {
                                     Button("Retry", systemImage: "arrow.clockwise") {
                                         store.downloads.retry(key: item.key)
                                     }
-                                    .tint(.accentColor)
+                                    .tint(theme.primary)
                                 }
                             }
                     }
@@ -175,6 +180,8 @@ struct DownloadsView: View {
                     Text("\(count) · \(totalSize) on this device")
                 }
             }
+            }
+            .themedListRow()
         }
     }
 
@@ -227,9 +234,12 @@ struct DownloadsView: View {
     }
 
     /// Chapters already marked read go first: they are the ones least likely to be reread.
+    /// Bookmarked chapters stay unless the setting allows deleting them.
     private func removeReadChapters() {
+        let allowBookmarked = store.settings.aidoku.allowsDeletingBookmarkedChapters
         let read = downloaded.filter { entry in
             store.readChapters.contains("\(entry.mangaID)|\(entry.chapterURL)")
+                && (allowBookmarked || !store.bookmarkedChapters.contains(entry.key))
         }
         for entry in read {
             store.downloads.remove(entry)
@@ -252,6 +262,13 @@ struct DownloadsView: View {
 
             Spacer(minLength: Space.tight)
 
+            if store.bookmarkedChapters.contains(entry.key) {
+                Image(systemName: "bookmark.fill")
+                    .font(.caption)
+                    .foregroundStyle(.tint)
+                    .accessibilityLabel("Bookmarked")
+            }
+
             Text(size)
                 .font(.caption)
                 .monospacedDigit()
@@ -263,7 +280,10 @@ struct DownloadsView: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(entry.chapterName), \(entry.mangaTitle), \(size)")
+        .accessibilityLabel(
+            "\(entry.chapterName), \(entry.mangaTitle), \(size)"
+                + (store.bookmarkedChapters.contains(entry.key) ? ", bookmarked" : "")
+        )
         .accessibilityHint("Opens in the reader")
     }
 

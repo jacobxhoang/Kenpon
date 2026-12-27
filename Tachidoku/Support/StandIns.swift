@@ -138,10 +138,12 @@ final class NativeRegex {
 final class NativeMatchResult {
     let groups: [String]
     let namedGroups: [String: Int]
+    let range: NSRange
 
-    init(_ groups: [String], namedGroups: [String: Int] = [:]) {
+    init(_ groups: [String], namedGroups: [String: Int] = [:], range: NSRange = NSRange(location: 0, length: 0)) {
         self.groups = groups
         self.namedGroups = namedGroups
+        self.range = range
     }
 }
 
@@ -568,6 +570,7 @@ extension VirtualMachine {
         installMathCryptoCoverageStandIns()
         installPlatformCoverageStandIns()
         installExtraCoverageStandIns()
+        installSweepCoverageStandIns()
     }
 
     func handle(_ arguments: [UInt32], _ index: Int) -> UInt32 {
@@ -624,18 +627,46 @@ extension VirtualMachine {
         if let range = payload(at: listHandle, as: NativeRange.self) {
             var items: [UInt32] = []
             var value = range.first
+            let box: (Int32) -> UInt32 = { value in
+                range.characters
+                    ? self.allocateForeign("java.lang.Character", NativeBox(UInt32(bitPattern: value)))
+                    : self.boxedInt(value)
+            }
             if range.step > 0 {
                 while value <= range.last {
-                    items.append(boxedInt(value))
+                    items.append(box(value))
                     value = value &+ range.step
                 }
             } else {
                 while value >= range.last {
-                    items.append(boxedInt(value))
+                    items.append(box(value))
                     value = value &+ range.step
                 }
             }
             return NativeList(items)
+        }
+        // A package object that implements Iterable answers by its own iterator.
+        if let iterable = payload(at: listHandle, as: NativeCoverageIterator.self) {
+            return NativeList(iterable.items)
+        }
+        if let object = object(at: listHandle) {
+            let className = runtimeClassName(of: object)
+            if hasDexClass(className) || supertypeChain(of: className).contains("java.lang.Iterable") {
+                if let iterator = try? call(method: "iterator", descriptor: "()Ljava/util/Iterator;", on: listHandle).value,
+                   case .object(let iteratorHandle) = iterator, iteratorHandle != 0 {
+                    var items: [UInt32] = []
+                    var guardCount = 0
+                    while guardCount < 100_000 {
+                        guardCount += 1
+                        let more = try? call(method: "hasNext", descriptor: "()Z", on: iteratorHandle).value
+                        guard case .int(let has)? = more, has != 0 else { break }
+                        guard let next = try? call(method: "next", descriptor: "()Ljava/lang/Object;", on: iteratorHandle).value,
+                              case .object(let item) = next else { break }
+                        items.append(item)
+                    }
+                    return NativeList(items)
+                }
+            }
         }
         throw InterpreterError.malformed("\(name) on a value that is not a list")
     }
@@ -1355,7 +1386,7 @@ extension VirtualMachine {
                 }
                 let matchResult = vm.allocateForeign(
                     "kotlin.text.MatchResult",
-                    NativeMatchResult(groups, namedGroups: regex.namedGroups)
+                    NativeMatchResult(groups, namedGroups: regex.namedGroups, range: match.range)
                 )
                 let outcome = try vm.call(
                     method: "invoke",
@@ -1396,7 +1427,7 @@ extension VirtualMachine {
             }
             return .object(vm.allocateForeign(
                 "kotlin.text.MatchResult",
-                NativeMatchResult(groups, namedGroups: regex.namedGroups)
+                NativeMatchResult(groups, namedGroups: regex.namedGroups, range: match.range)
             ))
         }
         register("kotlin.text.Regex.matches(Ljava/lang/CharSequence;)Z") { vm, args in
@@ -1422,7 +1453,7 @@ extension VirtualMachine {
             }
             return .object(vm.allocateForeign(
                 "kotlin.text.MatchResult",
-                NativeMatchResult(groups, namedGroups: regex.namedGroups)
+                NativeMatchResult(groups, namedGroups: regex.namedGroups, range: match.range)
             ))
         }
         register("kotlin.text.Regex.split(Ljava/lang/CharSequence;I)Ljava/util/List;") { vm, args in
@@ -1488,7 +1519,12 @@ extension VirtualMachine {
             return .object(vm.stringHandle(result.groups.first ?? ""))
         }
         register("kotlin.text.MatchResult.getRange()Lkotlin/ranges/IntRange;") { vm, args in
-            .object(vm.allocateForeign("kotlin.ranges.IntRange", NativeBox(0)))
+            let range = vm.payload(at: vm.handle(args, 0), as: NativeMatchResult.self)?.range
+                ?? NSRange(location: 0, length: 0)
+            return .object(vm.allocateForeign(
+                "kotlin.ranges.IntRange",
+                NativeRange(first: Int32(clamping: range.location), last: Int32(clamping: range.location + range.length - 1))
+            ))
         }
         register("kotlin.text.MatchResult.getDestructured()Lkotlin/text/MatchResult$Destructured;") { vm, args in
             guard let result = vm.payload(at: vm.handle(args, 0), as: NativeMatchResult.self) else {
@@ -1698,7 +1734,7 @@ extension VirtualMachine {
         }
 
         // Maps
-        for owner in ["java.util.Map", "java.util.HashMap", "java.util.concurrent.ConcurrentHashMap", "java.util.LinkedHashMap", "kotlin.collections.MapBuilder"] {
+        for owner in ["java.util.Map", "java.util.HashMap", "java.util.IdentityHashMap", "java.util.concurrent.ConcurrentHashMap", "java.util.LinkedHashMap", "kotlin.collections.MapBuilder"] {
             register("\(owner).get(Ljava/lang/Object;)Ljava/lang/Object;") { vm, args in
                 let map = try vm.map(args, 0, "get")
                 return .object(map.entries[vm.text(args, 1)] ?? 0)
@@ -1955,11 +1991,40 @@ extension VirtualMachine {
         }
         register("kotlin.collections.CollectionsKt.joinToString$default(Ljava/lang/Iterable;Ljava/lang/CharSequence;Ljava/lang/CharSequence;Ljava/lang/CharSequence;ILjava/lang/CharSequence;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/lang/String;") { vm, args in
             let list = try vm.list(args, 0, "joinToString")
-            let separator = vm.string(at: vm.handle(args, 1)) ?? ", "
-            let prefix = vm.string(at: vm.handle(args, 2)) ?? ""
-            let postfix = vm.string(at: vm.handle(args, 3)) ?? ""
-            let pieces = list.items.map { vm.stringValue(of: $0) }
-            return .object(vm.stringHandle(prefix + pieces.joined(separator: separator) + postfix))
+            let mask = Int(vm.int(args, 7))
+            let separator = mask & 1 != 0 ? ", " : (vm.string(at: vm.handle(args, 1)) ?? ", ")
+            let prefix = mask & 2 != 0 ? "" : (vm.string(at: vm.handle(args, 2)) ?? "")
+            let postfix = mask & 4 != 0 ? "" : (vm.string(at: vm.handle(args, 3)) ?? "")
+            let limit = mask & 8 != 0 ? -1 : Int(vm.int(args, 4))
+            let truncated = mask & 16 != 0 ? "..." : (vm.string(at: vm.handle(args, 5)) ?? "...")
+            let transform = vm.handle(args, 6)
+            var pieces: [String] = []
+            var cut = false
+            for (index, item) in list.items.enumerated() {
+                if limit >= 0, index >= limit {
+                    cut = true
+                    break
+                }
+                if transform != 0 {
+                    let outcome = try vm.call(
+                        method: "invoke",
+                        descriptor: "(Ljava/lang/Object;)Ljava/lang/Object;",
+                        on: transform,
+                        arguments: [.object(item)]
+                    )
+                    if case .object(let handle) = outcome.value {
+                        pieces.append(vm.stringValue(of: handle))
+                    } else {
+                        pieces.append(vm.stringValue(of: item))
+                    }
+                } else {
+                    pieces.append(vm.stringValue(of: item))
+                }
+            }
+            var text = prefix + pieces.joined(separator: separator)
+            if cut { text += separator + truncated }
+            text += postfix
+            return .object(vm.stringHandle(text))
         }
         register("kotlin.collections.CollectionsKt.joinTo$default(Ljava/lang/Iterable;Ljava/lang/Appendable;Ljava/lang/CharSequence;Ljava/lang/CharSequence;Ljava/lang/CharSequence;ILjava/lang/CharSequence;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/lang/Appendable;") { vm, args in
             let list = try vm.list(args, 0, "joinTo")
@@ -1981,7 +2046,7 @@ extension VirtualMachine {
             if case .array(let array)? = vm.object(at: vm.handle(args, 0)) {
                 for item in array.words {
                     if let pair = vm.payload(at: item, as: NativePair.self) {
-                        map.entries[vm.string(at: pair.first) ?? ""] = pair.second
+                        vm.setMapEntry(map, key: pair.first, value: pair.second)
                     }
                 }
             }
@@ -1990,7 +2055,7 @@ extension VirtualMachine {
         register("kotlin.collections.MapsKt.mapOf(Lkotlin/Pair;)Ljava/util/Map;") { vm, args in
             let map = NativeMap()
             if let pair = vm.payload(at: vm.handle(args, 0), as: NativePair.self) {
-                map.entries[vm.string(at: pair.first) ?? ""] = pair.second
+                vm.setMapEntry(map, key: pair.first, value: pair.second)
             }
             return .object(vm.allocateForeign("java.util.HashMap", map))
         }
@@ -2420,7 +2485,7 @@ extension VirtualMachine {
             if case .array(let array)? = vm.object(at: vm.handle(args, 0)) {
                 for item in array.words {
                     if let pair = vm.payload(at: item, as: NativePair.self) {
-                        map.entries[vm.string(at: pair.first) ?? ""] = pair.second
+                        vm.setMapEntry(map, key: pair.first, value: pair.second)
                     }
                 }
             }
@@ -2646,9 +2711,10 @@ extension VirtualMachine {
         }
         register("kotlin.collections.MapsKt.plus(Ljava/util/Map;Ljava/util/Map;)Ljava/util/Map;") { vm, args in
             let left = try vm.map(args, 0, "plus")
-            let right = try vm.map(args, 2, "plus")
+            let right = try vm.map(args, 1, "plus")
             let merged = NativeMap()
             merged.entries = left.entries.merging(right.entries) { _, new in new }
+            merged.keyHandles = left.keyHandles.merging(right.keyHandles) { _, new in new }
             return .object(vm.allocateForeign("java.util.HashMap", merged))
         }
         register("kotlin.collections.MapsKt.getValue(Ljava/util/Map;Ljava/lang/Object;)Ljava/lang/Object;") { vm, args in
@@ -3308,8 +3374,38 @@ extension VirtualMachine {
         }
         register("kotlin.sequences.SequencesKt.joinToString$default(Lkotlin/sequences/Sequence;Ljava/lang/CharSequence;Ljava/lang/CharSequence;Ljava/lang/CharSequence;ILkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ljava/lang/String;") { vm, args in
             let items = try vm.sequenceItems(args, 0, "Sequence.joinToString")
-            let separator = vm.string(at: vm.handle(args, 1)) ?? ", "
-            let text = items.map { vm.string(at: $0) ?? vm.textOf($0) }.joined(separator: separator)
+            let mask = Int(vm.int(args, 6))
+            let separator = mask & 1 != 0 ? ", " : (vm.string(at: vm.handle(args, 1)) ?? ", ")
+            let prefix = mask & 2 != 0 ? "" : (vm.string(at: vm.handle(args, 2)) ?? "")
+            let postfix = mask & 4 != 0 ? "" : (vm.string(at: vm.handle(args, 3)) ?? "")
+            let limit = mask & 8 != 0 ? -1 : Int(vm.int(args, 4))
+            let transform = vm.handle(args, 5)
+            var pieces: [String] = []
+            var cut = false
+            for (index, item) in items.enumerated() {
+                if limit >= 0, index >= limit {
+                    cut = true
+                    break
+                }
+                if transform != 0 {
+                    let outcome = try vm.call(
+                        method: "invoke",
+                        descriptor: "(Ljava/lang/Object;)Ljava/lang/Object;",
+                        on: transform,
+                        arguments: [.object(item)]
+                    )
+                    if case .object(let handle) = outcome.value {
+                        pieces.append(vm.stringValue(of: handle))
+                    } else {
+                        pieces.append(vm.textOf(item))
+                    }
+                } else {
+                    pieces.append(vm.string(at: item) ?? vm.textOf(item))
+                }
+            }
+            var text = prefix + pieces.joined(separator: separator)
+            if cut { text += separator + "..." }
+            text += postfix
             return .object(vm.stringHandle(text))
         }
         register("kotlin.text.StringsKt.toFloatOrNull(Ljava/lang/String;)Ljava/lang/Float;") { vm, args in
@@ -3563,12 +3659,15 @@ extension VirtualMachine {
             let scope = vm.handle(args, 0)
             let block = vm.handle(args, 3)
             if block != 0 {
+                if vm.launchDepth == 0 { vm.launchDelayCount = 0 }
+                vm.launchDepth += 1
                 _ = try? vm.call(
                     method: "invoke",
                     descriptor: "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
                     on: block,
                     arguments: [.object(scope), .object(vm.runtimeInstance("kotlin.coroutines.Continuation"))]
                 )
+                vm.launchDepth -= 1
             }
             return .object(vm.runtimeInstance("kotlinx.coroutines.Job"))
         }
@@ -3785,8 +3884,19 @@ extension VirtualMachine {
             }
             return .void
         }
-        register("kotlin.coroutines.jvm.internal.ContinuationImpl.getContext()Lkotlin/coroutines/CoroutineContext;") { _, _ in
-            .object(0)
+        register("kotlin.coroutines.jvm.internal.ContinuationImpl.getContext()Lkotlin/coroutines/CoroutineContext;") { vm, _ in
+            .object(vm.allocateForeign("kotlin.coroutines.EmptyCoroutineContext", NSNull()))
+        }
+        for owner in ["kotlin.coroutines.CoroutineContext", "kotlin.coroutines.EmptyCoroutineContext"] {
+            register("\(owner).get(Lkotlin/coroutines/CoroutineContext$Key;)Lkotlin/coroutines/CoroutineContext$Element;") { _, _ in
+                .object(0)
+            }
+            register("\(owner).minusKey(Lkotlin/coroutines/CoroutineContext$Key;)Lkotlin/coroutines/CoroutineContext;") { vm, args in
+                .object(vm.handle(args, 0))
+            }
+        }
+        register("kotlin.coroutines.EmptyCoroutineContext.plus(Lkotlin/coroutines/CoroutineContext;)Lkotlin/coroutines/CoroutineContext;") { vm, args in
+            .object(vm.handle(args, 1))
         }
         register("kotlinx.coroutines.sync.MutexKt.Mutex$default(ZILjava/lang/Object;)Lkotlinx/coroutines/sync/Mutex;") { vm, _ in
             .object(vm.runtimeInstance("kotlinx.coroutines.sync.Mutex"))
@@ -4004,11 +4114,13 @@ extension VirtualMachine {
             guard case .array(let array)? = vm.object(at: vm.handle(args, 0)) else {
                 return .object(vm.stringHandle(""))
             }
-            let separator = vm.handle(args, 1) != 0 ? vm.text(args, 1) : ", "
-            let prefix = vm.handle(args, 2) != 0 ? vm.text(args, 2) : ""
-            let postfix = vm.handle(args, 3) != 0 ? vm.text(args, 3) : ""
-            let truncated = vm.handle(args, 5) != 0 ? vm.text(args, 5) : "..."
-            let limit = vm.int(args, 4) > 0 ? Int(vm.int(args, 4)) : array.words.count
+            let mask = Int(vm.int(args, 7))
+            let separator = mask & 1 != 0 ? ", " : (vm.handle(args, 1) != 0 ? vm.text(args, 1) : ", ")
+            let prefix = mask & 2 != 0 ? "" : (vm.handle(args, 2) != 0 ? vm.text(args, 2) : "")
+            let postfix = mask & 4 != 0 ? "" : (vm.handle(args, 3) != 0 ? vm.text(args, 3) : "")
+            let truncated = mask & 16 != 0 ? "..." : (vm.handle(args, 5) != 0 ? vm.text(args, 5) : "...")
+            let rawLimit = mask & 8 != 0 ? -1 : Int(vm.int(args, 4))
+            let limit = rawLimit >= 0 ? rawLimit : array.words.count
             let transform = vm.handle(args, 6)
             var texts: [String] = []
             for (index, word) in array.words.enumerated() where index < limit {
@@ -4029,7 +4141,7 @@ extension VirtualMachine {
             let map = NativeMap()
             for item in items {
                 if let pair = vm.payload(at: item, as: NativePair.self) {
-                    map.entries[vm.stringValue(of: pair.first)] = pair.second
+                    vm.setMapEntry(map, key: pair.first, value: pair.second)
                 }
             }
             return .object(vm.allocateForeign("java.util.HashMap", map))
@@ -4042,7 +4154,7 @@ extension VirtualMachine {
         }
 
         // java.util.Map: the reads and writes extensions make on a map they built.
-        for owner in ["java.util.Map", "java.util.HashMap", "java.util.LinkedHashMap", "java.util.TreeMap", "java.util.EnumMap", "java.util.concurrent.ConcurrentHashMap"] {
+        for owner in ["java.util.Map", "java.util.HashMap", "java.util.LinkedHashMap", "java.util.TreeMap", "java.util.EnumMap", "java.util.IdentityHashMap", "java.util.concurrent.ConcurrentHashMap"] {
             register("\(owner).get(Ljava/lang/Object;)Ljava/lang/Object;") { vm, args in
                 let map = try vm.map(args, 0, "\(owner).get")
                 return .object(map.entries[vm.text(args, 1)] ?? 0)
@@ -4144,7 +4256,7 @@ extension VirtualMachine {
                 }
                 return vm.allocateForeign(
                     "kotlin.text.MatchResult",
-                    NativeMatchResult(groups, namedGroups: regex.namedGroups)
+                    NativeMatchResult(groups, namedGroups: regex.namedGroups, range: match.range)
                 )
             }
             return .object(vm.allocateForeign("kotlin.sequences.Sequence", NativeSequence(matches)))
@@ -4227,6 +4339,10 @@ extension VirtualMachine {
         }
         register("kotlin.time.TimeSource$Monotonic$ValueTimeMark.elapsedNow-UwyO8pc(J)J") { vm, args in
             .long(Int64(DispatchTime.now().uptimeNanoseconds) &- vm.long(args, 0))
+        }
+        register("kotlin.time.TimeSource$Monotonic$ValueTimeMark.elapsedNow-UwyO8pc()J") { vm, args in
+            let start = vm.payload(at: vm.handle(args, 0), as: NativeBox.self)?.bits ?? 0
+            return .long(Int64(DispatchTime.now().uptimeNanoseconds) &- Int64(start))
         }
         // A value time mark boxed as an object, for the code that keeps one in a field: the
         // reading travels inside the box.

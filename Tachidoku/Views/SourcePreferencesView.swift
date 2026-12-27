@@ -51,6 +51,7 @@ struct SourcePreferencesView: View {
                     form
                 }
             }
+            .themedScreenBackground()
             .navigationTitle("Source settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -92,6 +93,7 @@ struct SourcePreferencesView: View {
                         Text(summary)
                     }
                 }
+                .themedListRow()
             }
         }
     }

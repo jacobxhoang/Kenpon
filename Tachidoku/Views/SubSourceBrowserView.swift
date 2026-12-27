@@ -49,6 +49,7 @@ struct SubSourceBrowserView: View {
                 }
             }
         }
+        .themedScreenBackground()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "Search \(title)")

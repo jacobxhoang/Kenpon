@@ -32,6 +32,14 @@ final class HtmlNode {
         return ""
     }
 
+    /// Detaches this node from its parent, as `Node.remove()` does.
+    func detach() {
+        if let parent {
+            parent.children.removeAll { $0 === self }
+        }
+        parent = nil
+    }
+
     func attribute(_ name: String) -> String? {
         attributes.first { $0.0.caseInsensitiveCompare(name) == .orderedSame }?.1
     }
@@ -115,12 +123,50 @@ enum HtmlParser {
     ]
 
     private static let rawTags: Set<String> = ["script", "style"]
+    private static let formattingTags: Set<String> = [
+        "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
+    ]
+    private static let blockTags: Set<String> = [
+        "address", "article", "aside", "blockquote", "div", "dl", "fieldset", "figcaption", "figure",
+        "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "main", "nav", "ol",
+        "p", "pre", "section", "table", "ul",
+    ]
 
     static func parse(_ html: String) -> HtmlNode {
         let root = HtmlNode(tag: "#document")
         var stack: [HtmlNode] = [root]
+        var activeFormatting: [HtmlNode] = []
         var index = html.startIndex
         var rawTag: String?
+
+        func cloneFormatting(_ node: HtmlNode) -> HtmlNode {
+            let copy = HtmlNode(tag: node.tag)
+            copy.attributes = node.attributes
+            return copy
+        }
+
+        func reconstructFormatting() {
+            for position in activeFormatting.indices {
+                let active = activeFormatting[position]
+                if stack.contains(where: { $0 === active }) { continue }
+                let copy = cloneFormatting(active)
+                copy.parent = stack.last
+                stack.last?.children.append(copy)
+                stack.append(copy)
+                activeFormatting[position] = copy
+            }
+        }
+
+        func closeNearest(_ tags: Set<String>, stoppingAt stops: Set<String>) {
+            for position in stride(from: stack.count - 1, through: 1, by: -1) {
+                let tag = stack[position].tag
+                if stops.contains(tag) { return }
+                if tags.contains(tag) {
+                    stack.removeSubrange(position...)
+                    return
+                }
+            }
+        }
 
         while index < html.endIndex {
             if let tag = rawTag,
@@ -139,9 +185,49 @@ enum HtmlParser {
 
             let character = html[index]
             if character == "<" {
-                guard let close = html[index...].firstIndex(of: ">") else { break }
-                let body = String(html[html.index(after: index)..<close])
-                index = html.index(after: close)
+                if html[index...].hasPrefix("<!--") {
+                    let afterOpen = html.index(index, offsetBy: 4)
+                    if let end = html[afterOpen...].range(of: "-->") {
+                        index = end.upperBound
+                        continue
+                    }
+                    break
+                }
+                // The tag ends at the first `>` outside a quoted attribute value.
+                // A quote only opens a value right after `=`: a stray quote in a
+                // malformed tag (style="…"manhwa">) is part of an attribute name.
+                var cursor = html.index(after: index)
+                var quote: Character?
+                var expectingValue = false
+                while cursor < html.endIndex {
+                    let current = html[cursor]
+                    if let open = quote {
+                        if current == open { quote = nil }
+                        cursor = html.index(after: cursor)
+                        continue
+                    }
+                    if expectingValue {
+                        if current.isWhitespace {
+                            cursor = html.index(after: cursor)
+                            continue
+                        }
+                        expectingValue = false
+                        if current == "\"" || current == "'" {
+                            quote = current
+                            cursor = html.index(after: cursor)
+                            continue
+                        }
+                    }
+                    if current == "=" {
+                        expectingValue = true
+                    } else if current == ">" {
+                        break
+                    }
+                    cursor = html.index(after: cursor)
+                }
+                guard cursor < html.endIndex else { break }
+                let body = String(html[html.index(after: index)..<cursor])
+                index = html.index(after: cursor)
 
                 if body.hasPrefix("!") || body.hasPrefix("?") {
                     continue
@@ -149,8 +235,15 @@ enum HtmlParser {
 
                 if body.hasPrefix("/") {
                     let name = body.dropFirst().trimmingCharacters(in: .whitespaces).lowercased()
-                    if let position = stack.lastIndex(where: { $0.tag == name }) , position > 0 {
+                    if let position = stack.lastIndex(where: { $0.tag == name }), position > 0 {
+                        let removed = Array(stack[position...])
                         stack.removeSubrange(position...)
+                        if name == "a" {
+                            activeFormatting.removeAll { $0.tag == "a" }
+                            activeFormatting.removeAll { node in removed.contains { $0 === node } }
+                        } else if formattingTags.contains(name) {
+                            activeFormatting.removeAll { node in removed.contains { $0 === node } }
+                        }
                     }
                     continue
                 }
@@ -162,6 +255,44 @@ enum HtmlParser {
                 let name = text.prefix { !$0.isWhitespace }.lowercased()
                 if name.isEmpty { continue }
                 let attributes = parseAttributes(String(text.dropFirst(name.count)))
+
+                // Optional end tags close when the next element starts.
+                if name == "li" {
+                    closeNearest(["li"], stoppingAt: ["ul", "ol", "menu"])
+                }
+                if name == "option" {
+                    closeNearest(["option"], stoppingAt: ["select", "optgroup"])
+                }
+                if name == "optgroup" {
+                    closeNearest(["option", "optgroup"], stoppingAt: ["select"])
+                }
+                if name == "td" || name == "th" {
+                    closeNearest(["td", "th"], stoppingAt: ["tr", "table", "thead", "tbody", "tfoot"])
+                }
+                if name == "tr" {
+                    for position in stride(from: stack.count - 1, through: 1, by: -1) {
+                        let tag = stack[position].tag
+                        if ["table", "thead", "tbody", "tfoot"].contains(tag) { break }
+                        if tag == "tr" {
+                            stack.removeSubrange(position...)
+                            break
+                        }
+                    }
+                }
+                if blockTags.contains(name) {
+                    closeNearest(["p"], stoppingAt: ["table", "ul", "ol", "dl", "blockquote", "section", "article", "div"])
+                }
+
+                if name == "a" {
+                    if let anchorIndex = activeFormatting.lastIndex(where: { $0.tag == "a" }) {
+                        let anchor = activeFormatting.remove(at: anchorIndex)
+                        if let position = stack.lastIndex(where: { $0 === anchor }) {
+                            stack.removeSubrange(position...)
+                        }
+                    }
+                } else {
+                    reconstructFormatting()
+                }
 
                 // A table's rows sit in an implicit tbody, as jsoup builds them:
                 // the markup leaves it out, the tree keeps it.
@@ -176,6 +307,7 @@ enum HtmlParser {
                 node.attributes = attributes
                 node.parent = stack.last
                 stack.last?.children.append(node)
+                if formattingTags.contains(name) { activeFormatting.append(node) }
 
                 if !selfClosing && !voidTags.contains(name) {
                     stack.append(node)
@@ -185,6 +317,7 @@ enum HtmlParser {
                 let next = html[index...].firstIndex(of: "<") ?? html.endIndex
                 let text = String(html[index..<next])
                 if !text.isEmpty {
+                    reconstructFormatting()
                     let node = HtmlNode(tag: "#text", text: decodeEntities(text))
                     node.parent = stack.last
                     stack.last?.children.append(node)
@@ -260,28 +393,37 @@ enum HtmlParser {
     }
 
     private static func decode(_ entity: String) -> String? {
-        switch entity.lowercased() {
-        case "amp": return "&"
-        case "lt": return "<"
-        case "gt": return ">"
-        case "quot": return "\""
-        case "apos": return "'"
-        case "nbsp": return "\u{00A0}"
-        case "hellip": return "…"
-        case "mdash": return "—"
-        case "ndash": return "–"
-        default:
-            if entity.hasPrefix("#x") || entity.hasPrefix("#X") {
-                guard let value = UInt32(entity.dropFirst(2), radix: 16),
-                      let scalar = Unicode.Scalar(value)
-                else { return nil }
-                return String(scalar)
-            }
-            if entity.hasPrefix("#"), let value = UInt32(entity.dropFirst()), let scalar = Unicode.Scalar(value) {
-                return String(scalar)
-            }
-            return nil
+        let named: [String: String] = [
+            "amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": "\u{00A0}",
+            "hellip": "…", "mdash": "—", "ndash": "–", "lsquo": "‘", "rsquo": "’",
+            "sbquo": "‚", "ldquo": "“", "rdquo": "”", "bdquo": "„", "laquo": "«", "raquo": "»",
+            "bull": "•", "middot": "·", "copy": "©", "reg": "®", "trade": "™", "deg": "°",
+            "times": "×", "divide": "÷", "plusmn": "±", "frac12": "½", "frac14": "¼",
+            "frac34": "¾", "sup2": "²", "sup3": "³", "micro": "µ", "para": "¶", "sect": "§",
+            "uml": "¨", "acute": "´", "cedil": "¸", "ordf": "ª", "ordm": "º", "iexcl": "¡",
+            "iquest": "¿", "cent": "¢", "pound": "£", "yen": "¥", "euro": "€", "curren": "¤",
+            "brvbar": "¦", "not": "¬", "shy": "\u{00AD}", "macr": "¯", "permil": "‰",
+            "dagger": "†", "Dagger": "‡", "prime": "′", "Prime": "″", "lsaquo": "‹", "rsaquo": "›",
+            "oline": "‾", "frasl": "⁄", "larr": "←", "uarr": "↑", "rarr": "→", "darr": "↓",
+            "harr": "↔", "spades": "♠", "clubs": "♣", "hearts": "♥", "diams": "♦",
+            "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "pi": "π", "sigma": "σ",
+            "omega": "ω", "aacute": "á", "eacute": "é", "iacute": "í", "oacute": "ó",
+            "uacute": "ú", "agrave": "à", "egrave": "è", "igrave": "ì", "ograve": "ò",
+            "ugrave": "ù", "acirc": "â", "ecirc": "ê", "icirc": "î", "ocirc": "ô", "ucirc": "û",
+            "auml": "ä", "euml": "ë", "iuml": "ï", "ouml": "ö", "uuml": "ü", "yuml": "ÿ",
+            "ntilde": "ñ", "ccedil": "ç", "szlig": "ß", "aring": "å", "oslash": "ø", "aelig": "æ",
+        ]
+        if let value = named[entity] ?? named[entity.lowercased()] { return value }
+        if entity.hasPrefix("#x") || entity.hasPrefix("#X") {
+            guard let value = UInt32(entity.dropFirst(2), radix: 16),
+                  let scalar = Unicode.Scalar(value)
+            else { return nil }
+            return String(scalar)
         }
+        if entity.hasPrefix("#"), let value = UInt32(entity.dropFirst()), let scalar = Unicode.Scalar(value) {
+            return String(scalar)
+        }
+        return nil
     }
 }
 
@@ -368,7 +510,7 @@ enum CssSelector {
         var results: [HtmlNode] = []
         var seen = Set<ObjectIdentifier>()
 
-        walk(root) { node in
+        func visit(_ node: HtmlNode) {
             guard node.textValue == nil else { return }
             for group in groups where matches(node: node, steps: group, index: group.count - 1) {
                 if seen.insert(ObjectIdentifier(node)).inserted {
@@ -376,6 +518,13 @@ enum CssSelector {
                 }
                 break
             }
+        }
+
+        if root.tag != "#document" {
+            visit(root)
+        }
+        walk(root) { node in
+            visit(node)
         }
 
         return results
@@ -604,7 +753,8 @@ enum CssSelector {
                 default:
                     // jsoup reads ~= as a regular expression, not CSS's word match.
                     // Extensions rely on that to find e.g. "scroll" inside a script blob.
-                    guard let expression = try? NSRegularExpression(pattern: value) else {
+                    let options: NSRegularExpression.Options = insensitive ? [.caseInsensitive] : []
+                    guard let expression = try? NSRegularExpression(pattern: value, options: options) else {
                         return actual.contains(value)
                     }
                     let range = NSRange(actual.startIndex..<actual.endIndex, in: actual)
@@ -619,10 +769,40 @@ enum CssSelector {
         switch name {
         case "not":
             guard let argument else { return true }
-            return !matches(compound: argument.trimmingCharacters(in: .whitespaces), node: node)
+            return !matches(node, argument.trimmingCharacters(in: .whitespaces))
+        case "is", "where":
+            guard let argument else { return true }
+            return matches(node, argument.trimmingCharacters(in: .whitespaces))
+        case "root":
+            return node.parent?.tag == "#document"
+        case "enabled":
+            return node.attribute("disabled") == nil
+        case "selected":
+            return node.attribute("selected") != nil
+        case "parent":
+            return !node.children.isEmpty
+        case "lt":
+            guard let argument, let limit = Int(argument),
+                  let parent = node.parent,
+                  let index = parent.elementChildren.firstIndex(where: { $0 === node })
+            else { return false }
+            return index < limit
+        case "gt":
+            guard let argument, let limit = Int(argument),
+                  let parent = node.parent,
+                  let index = parent.elementChildren.firstIndex(where: { $0 === node })
+            else { return false }
+            return index > limit
         case "contains":
             guard let argument else { return false }
             return node.text.localizedCaseInsensitiveContains(argument)
+        case "containsdata", "containswholedata":
+            guard let argument else { return false }
+            let data = node.children.compactMap { $0.textValue }.joined()
+            if name == "containswholedata" {
+                return data.compare(argument, options: .caseInsensitive) == .orderedSame
+            }
+            return data.localizedCaseInsensitiveContains(argument)
         case "containsown":
             guard let argument else { return false }
             return node.ownText.localizedCaseInsensitiveContains(argument)
@@ -638,6 +818,30 @@ enum CssSelector {
             let children = parent.elementChildren
             guard let position = children.firstIndex(where: { $0 === node }) else { return false }
             return matchesNth(argument, position + 1)
+        case "nth-last-child":
+            guard let argument, let parent = node.parent else { return false }
+            let children = parent.elementChildren
+            guard let position = children.firstIndex(where: { $0 === node }) else { return false }
+            return matchesNth(argument, children.count - position)
+        case "first-of-type":
+            guard let parent = node.parent else { return false }
+            return parent.elementChildren.first(where: { $0.tag == node.tag }) === node
+        case "last-of-type":
+            guard let parent = node.parent else { return false }
+            return parent.elementChildren.last(where: { $0.tag == node.tag }) === node
+        case "only-of-type":
+            guard let parent = node.parent else { return true }
+            return parent.elementChildren.filter { $0.tag == node.tag }.count == 1
+        case "nth-of-type":
+            guard let argument, let parent = node.parent else { return false }
+            let same = parent.elementChildren.filter { $0.tag == node.tag }
+            guard let position = same.firstIndex(where: { $0 === node }) else { return false }
+            return matchesNth(argument, position + 1)
+        case "nth-last-of-type":
+            guard let argument, let parent = node.parent else { return false }
+            let same = parent.elementChildren.filter { $0.tag == node.tag }
+            guard let position = same.firstIndex(where: { $0 === node }) else { return false }
+            return matchesNth(argument, same.count - position)
         case "has":
             guard let argument else { return false }
             let wanted = argument.trimmingCharacters(in: .whitespaces)
@@ -645,7 +849,7 @@ enum CssSelector {
             if wanted.hasPrefix(">") {
                 let rest = String(wanted.dropFirst()).trimmingCharacters(in: .whitespaces)
                 for child in node.elementChildren {
-                    if matches(compound: rest, node: child) || !select(child, rest).isEmpty { return true }
+                    if matches(child, rest) || !select(child, rest).isEmpty { return true }
                 }
                 return false
             }
@@ -674,13 +878,22 @@ enum CssSelector {
     }
 
     private static func matchesNth(_ argument: String, _ position: Int) -> Bool {
-        let text = argument.trimmingCharacters(in: .whitespaces).lowercased()
+        let text = argument.trimmingCharacters(in: .whitespaces).lowercased().replacingOccurrences(of: " ", with: "")
         if text == "odd" { return position % 2 == 1 }
         if text == "even" { return position % 2 == 0 }
         if let value = Int(text) { return value == position }
-        if text.hasPrefix("n+"), let offset = Int(text.dropFirst(2)) { return position >= offset }
-        if text.hasPrefix("-n+"), let offset = Int(text.dropFirst(3)) { return position <= offset }
-        return false
+        guard let n = text.firstIndex(of: "n") else { return false }
+        let coefficient = String(text[..<n])
+        let offsetText = String(text[text.index(after: n)...])
+        let step: Int
+        if coefficient.isEmpty || coefficient == "+" { step = 1 }
+        else if coefficient == "-" { step = -1 }
+        else { step = Int(coefficient) ?? 0 }
+        let offset = offsetText.isEmpty ? 0 : (Int(offsetText) ?? 0)
+        guard step != 0 else { return position == offset }
+        let difference = position - offset
+        if step > 0 { return difference >= 0 && difference % step == 0 }
+        return difference <= 0 && difference % step == 0
     }
 }
 
@@ -747,9 +960,13 @@ extension VirtualMachine {
             register("\(owner).ownText()Ljava/lang/String;") { vm, args in
                 .object(vm.stringHandle(try vm.node(args, 0, "Element.ownText").ownText))
             }
+            register("\(owner).wholeOwnText()Ljava/lang/String;") { vm, args in
+                .object(vm.stringHandle(try vm.node(args, 0, "Element.wholeOwnText").text))
+            }
             register("\(owner).select(Ljava/lang/String;)Lorg/jsoup/select/Elements;") { vm, args in
                 let node = try vm.node(args, 0, "Element.select")
-                let matches = CssSelector.select(node, vm.text(args, 1))
+                let selector = vm.text(args, 1)
+                let matches = CssSelector.select(node, selector)
                 return .object(vm.listHandle(
                     matches.map { vm.allocateForeign("org.jsoup.nodes.Element", $0) },
                     className: "org.jsoup.select.Elements"
@@ -757,7 +974,11 @@ extension VirtualMachine {
             }
             register("\(owner).selectFirst(Ljava/lang/String;)Lorg/jsoup/nodes/Element;") { vm, args in
                 let node = try vm.node(args, 0, "Element.selectFirst")
-                guard let match = CssSelector.first(node, vm.text(args, 1)) else { return .object(0) }
+                let selector = vm.text(args, 1)
+                guard let match = CssSelector.first(node, selector) else {
+                    vm.debugTrace("selectFirst miss <\(selector)> in \(node.tag) text=\(node.text.prefix(160)) html=\(node.outerHTML.prefix(260))")
+                    return .object(0)
+                }
                 return .object(vm.allocateForeign("org.jsoup.nodes.Element", match))
             }
             register("\(owner).parent()Lorg/jsoup/nodes/Element;") { vm, args in
@@ -790,6 +1011,10 @@ extension VirtualMachine {
             }
             register("\(owner).tagName()Ljava/lang/String;") { vm, args in
                 .object(vm.stringHandle(try vm.node(args, 0, "Element.tagName").tag))
+            }
+            register("\(owner).tag()Lorg/jsoup/parser/Tag;") { vm, args in
+                let tag = try vm.node(args, 0, "Element.tag").tag
+                return .object(vm.allocateForeign("org.jsoup.parser.Tag", tag))
             }
             register("\(owner).className()Ljava/lang/String;") { vm, args in
                 let node = try vm.node(args, 0, "Element.className")
@@ -887,6 +1112,10 @@ extension VirtualMachine {
                       let position = parent.children.firstIndex(where: { $0 === node })
                 else { return .int(0) }
                 return .int(Int32(position))
+            }
+            register("\(owner).remove()V") { vm, args in
+                try vm.node(args, 0, "Element.remove").detach()
+                return .void
             }
             register("\(owner).elementSiblingIndex()I") { vm, args in
                 let node = try vm.node(args, 0, "Element.elementSiblingIndex")
@@ -1227,6 +1456,51 @@ extension VirtualMachine {
             guard let title = CssSelector.first(node, "title") else { return .object(vm.stringHandle("")) }
             return .object(vm.stringHandle(title.text))
         }
+        register("org.jsoup.nodes.Document.createElement(Ljava/lang/String;)Lorg/jsoup/nodes/Element;") { vm, args in
+            let document = try vm.node(args, 0, "Document.createElement")
+            let element = HtmlNode(tag: vm.text(args, 1).lowercased())
+            element.baseUri = document.documentBase
+            return .object(vm.allocateForeign("org.jsoup.nodes.Element", element))
+        }
+        register("org.jsoup.nodes.Document.setBaseUri(Ljava/lang/String;)V") { vm, args in
+            let document = try vm.node(args, 0, "Document.setBaseUri")
+            let base = vm.text(args, 1)
+            document.baseUri = base
+            if let payload = vm.payload(at: vm.handle(args, 0), as: RootPayload.self) {
+                payload.baseUri = base
+            }
+            return .void
+        }
+        register("org.jsoup.nodes.Node.parentNode()Lorg/jsoup/nodes/Node;") { vm, args in
+            let node = try vm.node(args, 0, "Node.parentNode")
+            guard let parent = node.parent else { return .object(0) }
+            return .object(vm.allocateForeign("org.jsoup.nodes.Node", parent))
+        }
+        register("org.jsoup.nodes.Node.remove()V") { vm, args in
+            try vm.node(args, 0, "Node.remove").detach()
+            return .void
+        }
+        register("org.jsoup.nodes.Element.previousElementSiblings()Lorg/jsoup/select/Elements;") { vm, args in
+            let node = try vm.node(args, 0, "Element.previousElementSiblings")
+            var siblings: [HtmlNode] = []
+            if let parent = node.parent {
+                let children = parent.elementChildren
+                if let index = children.firstIndex(where: { $0 === node }), index > 0 {
+                    siblings = Array(children[..<index])
+                }
+            }
+            return .object(vm.listHandle(
+                siblings.map { vm.allocateForeign("org.jsoup.nodes.Element", $0) },
+                className: "org.jsoup.select.Elements"
+            ))
+        }
+        register("org.jsoup.nodes.Element.selectFirst(Lorg/jsoup/select/Evaluator;)Lorg/jsoup/nodes/Element;") { vm, args in
+            let node = try vm.node(args, 0, "Element.selectFirst")
+            guard let evaluator = vm.payload(at: vm.handle(args, 1), as: NativeEvaluator.self),
+                  let match = CssSelector.first(node, evaluator.tag)
+            else { return .object(0) }
+            return .object(vm.allocateForeign("org.jsoup.nodes.Element", match))
+        }
         register("org.jsoup.nodes.Element.baseUri()Ljava/lang/String;") { vm, args in
             guard let document = vm.payload(at: vm.handle(args, 0), as: RootPayload.self) else {
                 return .object(vm.stringHandle(""))
@@ -1238,6 +1512,28 @@ extension VirtualMachine {
         }
         register("org.jsoup.nodes.Element.toString()Ljava/lang/String;") { vm, args in
             .object(vm.stringHandle(try vm.node(args, 0, "Element.toString").outerHTML))
+        }
+        register("org.jsoup.parser.Tag.getName()Ljava/lang/String;") { vm, args in
+            let name = vm.payload(at: vm.handle(args, 0), as: String.self) ?? ""
+            return .object(vm.stringHandle(name))
+        }
+        register("org.jsoup.parser.Tag.normalName()Ljava/lang/String;") { vm, args in
+            let name = vm.payload(at: vm.handle(args, 0), as: String.self) ?? ""
+            return .object(vm.stringHandle(name.lowercased()))
+        }
+        register("org.jsoup.parser.Tag.toString()Ljava/lang/String;") { vm, args in
+            let name = vm.payload(at: vm.handle(args, 0), as: String.self) ?? ""
+            return .object(vm.stringHandle(name))
+        }
+        register("org.jsoup.parser.Tag.equals(Ljava/lang/Object;)Z") { vm, args in
+            let left = vm.payload(at: vm.handle(args, 0), as: String.self) ?? ""
+            let right = vm.string(at: vm.handle(args, 1))
+                ?? (vm.payload(at: vm.handle(args, 1), as: String.self) ?? "")
+            return .int(left == right ? 1 : 0)
+        }
+        register("org.jsoup.parser.Tag.hashCode()I") { vm, args in
+            let name = vm.payload(at: vm.handle(args, 0), as: String.self) ?? ""
+            return .int(Int32(bitPattern: UInt32(truncatingIfNeeded: name.hashValue)))
         }
     }
 
@@ -1278,7 +1574,7 @@ extension VirtualMachine {
 /// A document's root node, with the page address it was loaded from.
 final class RootPayload {
     let node: HtmlNode
-    let baseUri: String
+    var baseUri: String
 
     init(node: HtmlNode, baseUri: String) {
         self.node = node

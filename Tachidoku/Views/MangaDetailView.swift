@@ -11,6 +11,7 @@ struct MangaDetailView: View {
 
     @Environment(AppStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appTheme) private var theme
 
     @State private var chapters: [Chapter] = []
     @State private var sortedChapters: [Chapter] = []
@@ -32,6 +33,7 @@ struct MangaDetailView: View {
     @State private var didLoadSeasons = false
     @State private var selectedSeason: Manga?
     @State private var showsSourceSettings = false
+    @State private var sourceWebsite: URL?
     @State private var confirmsRemoveLibrary = false
     /// Bumped for each load: a refresh started while an earlier answer was still on its way
     /// wins, so the older answer never lands over the newer one.
@@ -126,7 +128,7 @@ struct MangaDetailView: View {
                 }
             }
         }
-        .background(Color(uiColor: .systemBackground))
+        .background(theme.background)
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await reload() }
@@ -157,20 +159,30 @@ struct MangaDetailView: View {
                     categoriesButton
                     migrateButton
                     sourceSettingsButton
+                    if let sourceWebsite {
+                        Button("Open source website", systemImage: "globe") {
+                            browserURL = sourceWebsite
+                            showsBrowser = true
+                        }
+                    }
                     if !isAnime { autoDownloadButton }
-                    if let link = store.source(id: shown.sourceID)?.webURL(for: shown) {
+                    if let link = source?.webURL(for: shown) ?? sourceWebsite {
                         Divider()
                         ShareLink(item: link) {
                             Label("Share", systemImage: "square.and.arrow.up")
                         }
-                        Link(destination: link) {
-                            Label("Open in browser", systemImage: "safari")
+                        Button("Open in browser", systemImage: "safari") {
+                            browserURL = link
+                            showsBrowser = true
                         }
                     }
                 } label: {
                     Label("More", systemImage: "ellipsis.circle")
                 }
             }
+        }
+        .task(id: shown.sourceID) {
+            sourceWebsite = await source?.websiteURL()
         }
         .task {
             if chapters.isEmpty && seasons.isEmpty {
@@ -291,7 +303,7 @@ struct MangaDetailView: View {
             } label: {
                 Image(systemName: "bookmark.fill")
             }
-            .buttonStyle(DetailActionButtonStyle(selected: store.isInLibrary(shown)))
+            .buttonStyle(DetailActionButtonStyle(selected: store.isInLibrary(shown), primary: theme.primary, onPrimary: theme.onPrimary))
             .accessibilityLabel(store.isInLibrary(shown) ? "Remove from library" : "Add to library")
 
             Button {
@@ -299,17 +311,17 @@ struct MangaDetailView: View {
             } label: {
                 Image(systemName: "clock.arrow.2.circlepath")
             }
-            .buttonStyle(DetailActionButtonStyle(selected: hasTrackerLink))
+            .buttonStyle(DetailActionButtonStyle(selected: hasTrackerLink, primary: theme.primary, onPrimary: theme.onPrimary))
             .accessibilityLabel("Tracking")
 
-            if let link = source?.webURL(for: shown) {
+            if let link = source?.webURL(for: shown) ?? sourceWebsite {
                 Button {
                     browserURL = link
                     showsBrowser = true
                 } label: {
                     Image(systemName: "safari")
                 }
-                .buttonStyle(DetailActionButtonStyle())
+                .buttonStyle(DetailActionButtonStyle(primary: theme.primary, onPrimary: theme.onPrimary))
                 .accessibilityLabel("Open in browser")
             }
 
@@ -319,7 +331,7 @@ struct MangaDetailView: View {
                 } label: {
                     Image(systemName: "arrow.down.circle")
                 }
-                .buttonStyle(DetailActionButtonStyle())
+                .buttonStyle(DetailActionButtonStyle(primary: theme.primary, onPrimary: theme.onPrimary))
                 .accessibilityLabel("Downloads")
             }
         }
@@ -345,7 +357,7 @@ struct MangaDetailView: View {
                                 .font(.subheadline)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 6)
-                                .background(Color(uiColor: .tertiarySystemFill))
+                                .background(theme.surfaceVariant)
                                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                         .buttonStyle(.plain)
@@ -394,8 +406,9 @@ struct MangaDetailView: View {
     /// Four lines of summary with an inline "more" at the end of the cut text, as Aidoku
     /// shows it, so the chapter list stays within reach.
     private var summary: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(shown.summary)
+        let media = summaryMedia
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(media.text)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -419,7 +432,7 @@ struct MangaDetailView: View {
                                 .font(.callout.weight(.medium))
                                 .foregroundStyle(.tint)
                                 .padding(.leading, 12)
-                                .background(Color(uiColor: .systemBackground))
+                                .background(theme.background)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Show full summary")
@@ -437,7 +450,66 @@ struct MangaDetailView: View {
                 .foregroundStyle(.tint)
                 .accessibilityLabel("Show less of the summary")
             }
+
+            if store.settings.aidoku.rendersImagesInDescriptions, !media.images.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(media.images, id: \.absoluteString) { url in
+                            AsyncImage(url: url) { phase in
+                                if case .success(let image) = phase {
+                                    image
+                                        .resizable()
+                                        .scaledToFill()
+                                } else {
+                                    Color.secondary.opacity(0.12)
+                                        .overlay { ProgressView().controlSize(.small) }
+                                }
+                            }
+                            .frame(width: 150, height: 180)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
+                }
+                .padding(.top, 6)
+            }
         }
+    }
+
+    /// The description without its image tags, and the image addresses it carried.
+    private var summaryMedia: (text: String, images: [URL]) {
+        let raw = shown.summary
+        guard raw.contains("<img") || raw.contains("![") || raw.contains("[img]") else {
+            return (raw, [])
+        }
+        var text = raw
+        var urls: [URL] = []
+        let patterns = [
+            #"<img[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>"#,
+            #"!\[[^\]]*\]\((https?://[^)\s]+)\)"#,
+            #"\[img\](https?://[^\[]+)\[/img\]"#,
+        ]
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+                continue
+            }
+            let range = NSRange(text.startIndex..., in: text)
+            let matches = regex.matches(in: text, range: range)
+            for match in matches.reversed() {
+                if match.numberOfRanges > 1, let valueRange = Range(match.range(at: 1), in: text) {
+                    let value = String(text[valueRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let url = URL(string: value), let scheme = url.scheme, !scheme.isEmpty {
+                        urls.insert(url, at: 0)
+                    }
+                }
+                if let fullRange = Range(match.range, in: text) {
+                    text.removeSubrange(fullRange)
+                }
+            }
+        }
+        text = text
+            .replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (text, urls)
     }
 
     private var isSummaryLong: Bool {
@@ -450,7 +522,7 @@ struct MangaDetailView: View {
         lineLimit: Int?,
         key: Key.Type
     ) -> some View where Key.Value == CGFloat {
-        Text(shown.summary)
+        Text(summaryMedia.text)
             .font(.callout)
             .lineLimit(lineLimit)
             .fixedSize(horizontal: false, vertical: true)
@@ -716,8 +788,15 @@ struct MangaDetailView: View {
                                 }
                             } else {
                                 Button(isAnime ? "Mark watched" : "Mark read", systemImage: "checkmark.circle") {
-                                    store.markRead(chapter, manga: shown)
+                                    store.markRead(chapter, manga: shown, manual: true)
                                 }
+                            }
+
+                            Button(
+                                store.isBookmarked(chapter) ? "Unbookmark chapter" : "Bookmark chapter",
+                                systemImage: store.isBookmarked(chapter) ? "bookmark.fill" : "bookmark"
+                            ) {
+                                store.toggleBookmark(chapter)
                             }
 
                             if !isAnime {
@@ -799,6 +878,13 @@ struct MangaDetailView: View {
 
             Spacer(minLength: 0)
 
+            if store.isBookmarked(chapter) {
+                Image(systemName: "bookmark.fill")
+                    .imageScale(.small)
+                    .foregroundStyle(.tint)
+                    .accessibilityLabel("Bookmarked")
+            }
+
             if !isAnime, store.settings.aidoku.downloadedChapterBadges,
                let state = store.downloads.state(of: chapter) {
                 chapterDownloadMark(state)
@@ -838,7 +924,7 @@ struct MangaDetailView: View {
         if !isAnime, let saved = store.readingProgress(for: shown), saved.chapterURL == chapter.url {
             pieces.append("Page \(saved.pageIndex + 1)")
         }
-        pieces.append(chapter.dateUpload.formatted(date: .abbreviated, time: .omitted))
+        pieces.append(DisplayFormat.date(chapter.dateUpload, settings: store.settings.aidoku))
         if let scanlator = chapter.scanlator?.trimmingCharacters(in: .whitespacesAndNewlines),
            !scanlator.isEmpty,
            scanlator.caseInsensitiveCompare("Unknown") != .orderedSame {

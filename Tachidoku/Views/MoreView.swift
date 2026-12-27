@@ -18,6 +18,7 @@ struct MoreView: View {
                 } footer: {
                     Text("Reading in incognito writes nothing to History, progress, read marks, Statistics or tracker updates until turned off.")
                 }
+                .themedListRow()
 
                 Section {
                     NavigationLink {
@@ -48,6 +49,7 @@ struct MoreView: View {
                 } header: {
                     Text("Reading")
                 }
+                .themedListRow()
 
                 Section {
                     NavigationLink {
@@ -76,6 +78,7 @@ struct MoreView: View {
                         Text(store.scriptErrors.joined(separator: "\n"))
                     }
                 }
+                .themedListRow()
 
                 Section {
                     NavigationLink {
@@ -83,7 +86,7 @@ struct MoreView: View {
                     } label: {
                         LabeledContent {
                             Text(store.lastBackup.map {
-                                $0.formatted(date: .abbreviated, time: .shortened)
+                                DisplayFormat.dateTime($0, settings: store.settings.aidoku)
                             } ?? "Never")
                         } label: {
                             Label("Backups", systemImage: "archivebox")
@@ -106,6 +109,7 @@ struct MoreView: View {
                 } header: {
                     Text("Data")
                 }
+                .themedListRow()
 
                 Section {
                     NavigationLink {
@@ -121,7 +125,9 @@ struct MoreView: View {
                 } header: {
                     Text("App")
                 }
+                .themedListRow()
             }
+            .themedScreenBackground()
             .navigationTitle("Settings")
             .onChange(of: store.settings) { store.save() }
         }

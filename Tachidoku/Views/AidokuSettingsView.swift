@@ -21,55 +21,315 @@ private extension View {
 
 struct AppearanceSettingsView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        @Bindable var store = store
         Form {
-            Section {
-                Toggle("Use System Appearance", isOn: $store.settings.aidoku.useSystemAppearance)
-                if !store.settings.aidoku.useSystemAppearance {
-                    Picker("Appearance", selection: $store.settings.aidoku.appAppearance) {
-                        ForEach(AppTheme.allCases) { theme in
-                            Text(theme.title).tag(theme)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                }
-            }
-
-            Section {
-                Picker("Layout", selection: $store.settings.aidoku.appearanceLayout) {
-                    ForEach(AppearanceLayoutOption.allCases) { layout in
-                        Text(layout.title).tag(layout)
+            Section("Theme") {
+                Picker("Theme", selection: appearanceMode) {
+                    ForEach(AppearanceMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityLabel("Theme")
+            }
+
+            Section {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(MihonTheme.allCases) { option in
+                            themeCard(option)
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                }
+                .listRowInsets(EdgeInsets(top: 10, leading: 0, bottom: 10, trailing: 0))
+                .listRowBackground(Color.clear)
+            }
+
+            Section {
+                Toggle(
+                    "Pure black dark mode",
+                    isOn: Binding(
+                        get: { store.settings.aidoku.usesPureBlackDarkMode },
+                        set: { store.settings.aidoku.usesPureBlackDarkMode = $0 }
+                    )
+                )
+            }
+
+            Section("Layout") {
+                HStack(alignment: .top, spacing: 0) {
+                    ForEach(AppearanceLayoutOption.allCases) { option in
+                        nativeLayoutOption(option)
+                    }
+                }
+                .padding(.vertical, 8)
 
                 if store.settings.aidoku.appearanceLayout == .custom {
                     Stepper(
                         "Portrait Rows: \(store.settings.aidoku.customPortraitRows)",
-                        value: $store.settings.aidoku.customPortraitRows,
+                        value: Binding(
+                            get: { store.settings.aidoku.customPortraitRows },
+                            set: { store.settings.aidoku.customPortraitRows = $0 }
+                        ),
                         in: 1...15
                     )
                     Stepper(
                         "Landscape Rows: \(store.settings.aidoku.customLandscapeRows)",
-                        value: $store.settings.aidoku.customLandscapeRows,
+                        value: Binding(
+                            get: { store.settings.aidoku.customLandscapeRows },
+                            set: { store.settings.aidoku.customLandscapeRows = $0 }
+                        ),
                         in: 1...15
                     )
                 }
-            } header: {
-                Text("Layout")
-            } footer: {
-                Text("The library grid follows the layout: standard covers, compact covers, or the rows chosen here.")
+            }
+
+            Section("Display") {
+                NavigationLink {
+                    AppearanceDateFormatsView()
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Date format")
+                        Text(store.settings.aidoku.displayDateFormat.menuTitle)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                NavigationLink {
+                    AppearanceTimeFormatsView()
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Time format")
+                        Text(store.settings.aidoku.displayTimeFormat.menuTitle)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Toggle(
+                    isOn: Binding(
+                        get: { store.settings.aidoku.usesRelativeTimestamps },
+                        set: { store.settings.aidoku.usesRelativeTimestamps = $0 }
+                    )
+                ) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Relative timestamps")
+                        Text("\"Today\" instead of \"12/27/26\"")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Toggle(
+                    "Render images in manga descriptions",
+                    isOn: Binding(
+                        get: { store.settings.aidoku.rendersImagesInDescriptions },
+                        set: { store.settings.aidoku.rendersImagesInDescriptions = $0 }
+                    )
+                )
             }
         }
+        .listStyle(.insetGrouped)
+        .themedScreenBackground()
         .navigationTitle("Appearance")
         .settingsForm()
         .onChange(of: store.settings) { store.save() }
     }
-}
 
-// MARK: - Library
+    private var appearanceMode: Binding<AppearanceMode> {
+        Binding(
+            get: {
+                if store.settings.aidoku.useSystemAppearance { return .system }
+                return store.settings.aidoku.appAppearance == .dark ? .dark : .light
+            },
+            set: { mode in
+                switch mode {
+                case .system:
+                    store.settings.aidoku.useSystemAppearance = true
+                case .light:
+                    store.settings.aidoku.useSystemAppearance = false
+                    store.settings.aidoku.appAppearance = .light
+                case .dark:
+                    store.settings.aidoku.useSystemAppearance = false
+                    store.settings.aidoku.appAppearance = .dark
+                }
+            }
+        )
+    }
+
+    private func themeCard(_ option: MihonTheme) -> some View {
+        let selected = store.settings.aidoku.appColorTheme == option
+        let dark = colorScheme == .dark
+        let base = option.palette(dark: dark)
+        let palette = dark && store.settings.aidoku.usesPureBlackDarkMode ? base.pureBlack : base
+
+        return Button {
+            store.settings.aidoku.appColorTheme = option
+        } label: {
+            VStack(spacing: 6) {
+                ZStack(alignment: .topTrailing) {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(palette.background)
+                        .frame(width: 96, height: 156)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(
+                                    selected ? theme.primary : Color(uiColor: .separator),
+                                    lineWidth: selected ? 2 : 1
+                                )
+                        }
+                        .overlay(alignment: .topLeading) {
+                            themePreview(palette)
+                                .padding(10)
+                        }
+
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.title3)
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(palette.onPrimary, palette.primary)
+                            .padding(6)
+                    }
+                }
+
+                Text(option.title)
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(width: 100)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(option.title)
+        .accessibilityValue(selected ? "Selected" : "Not selected")
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    private func themePreview(_ palette: AppThemePalette) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(palette.surfaceVariant)
+                .frame(width: 52, height: 10)
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(palette.primary)
+                        .frame(width: 18, height: 10)
+                        .opacity(0.9)
+                }
+
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(palette.surfaceContainer)
+                .frame(width: 40, height: 66)
+                .overlay(alignment: .topLeading) {
+                    HStack(spacing: 0) {
+                        Rectangle().fill(palette.secondary)
+                        Rectangle().fill(palette.primary)
+                    }
+                    .frame(width: 20, height: 12)
+                    .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                    .padding(7)
+                }
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(palette.primary)
+                    .frame(width: 14, height: 14)
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(palette.surfaceVariant)
+                    .frame(width: 38, height: 10)
+            }
+        }
+        .frame(width: 70, height: 128, alignment: .leading)
+    }
+
+    private func nativeLayoutOption(_ option: AppearanceLayoutOption) -> some View {
+        let selected = store.settings.aidoku.appearanceLayout == option
+        return Button {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                store.settings.aidoku.appearanceLayout = option
+            }
+        } label: {
+            VStack(spacing: 8) {
+                layoutPreview(option, selected: selected)
+                    .frame(width: 54, height: 98)
+
+                Text(option.title)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(option.title)
+        .accessibilityValue(selected ? "Selected" : "Not selected")
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    @ViewBuilder
+    private func layoutPreview(_ option: AppearanceLayoutOption, selected: Bool) -> some View {
+        let border = selected ? theme.primary : Color(uiColor: .separator)
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(border, lineWidth: selected ? 2 : 1)
+            .overlay {
+                switch option {
+                case .standard:
+                    layoutGridPreview(columns: 2, rows: 3)
+                case .compact:
+                    layoutGridPreview(columns: 3, rows: 4)
+                case .custom:
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(selected ? theme.primary : Color(uiColor: .secondaryLabel))
+                }
+            }
+            .padding(1)
+    }
+
+    private func layoutGridPreview(columns: Int, rows: Int) -> some View {
+        ZStack(alignment: .bottom) {
+            VStack(spacing: 4) {
+                ForEach(0..<rows, id: \.self) { _ in
+                    HStack(spacing: 4) {
+                        ForEach(0..<columns, id: \.self) { _ in
+                            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                .fill(Color(uiColor: .tertiarySystemFill))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                    }
+                }
+            }
+            .padding(8)
+
+            LinearGradient(
+                colors: [
+                    Color(uiColor: .secondarySystemGroupedBackground).opacity(0),
+                    Color(uiColor: .secondarySystemGroupedBackground),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 22)
+            .padding(.horizontal, 8)
+            .padding(.bottom, 8)
+        }
+    }
+
+}
 
 struct LibrarySettingsView: View {
     @Environment(AppStore.self) private var store
@@ -77,6 +337,7 @@ struct LibrarySettingsView: View {
     var body: some View {
         @Bindable var store = store
         Form {
+            Group {
             Section {
                 Toggle("Open Reader View", isOn: $store.settings.aidoku.opensReaderView)
                 Toggle("Unread Chapter Badges", isOn: $store.settings.aidoku.unreadChapterBadges)
@@ -111,7 +372,10 @@ struct LibrarySettingsView: View {
                     }
                 }
             }
+            }
+            .themedListRow()
         }
+        .themedScreenBackground()
         .navigationTitle("Library")
         .settingsForm()
         .onChange(of: store.settings) { store.save() }
@@ -125,17 +389,64 @@ struct ReaderSettingsView: View {
     @State private var showsAutoWebtoonInfo = false
 
     private var backgroundOptions: [ReaderBackground] {
-        [.system, .auto, .white, .black, .dim]
+        [.black, .dim, .white, .system, .auto]
+    }
+
+    private func binding<T>(_ get: @escaping () -> T, _ set: @escaping (T) -> Void) -> Binding<T> {
+        Binding(get: get, set: set)
+    }
+
+    private func titleWithSubtitle(_ title: String, _ subtitle: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+            Text(subtitle)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
     }
 
     var body: some View {
         @Bindable var store = store
         Form {
+            Group {
             Section {
-                Picker("Reading Mode", selection: $store.settings.readingMode) {
+                Picker("Default reading mode", selection: $store.settings.readingMode) {
                     ForEach(ReadingMode.allCases) { option in
+                        Text(option.settingsTitle).tag(option)
+                    }
+                }
+                Picker("Double tap animation speed", selection: binding(
+                    { store.settings.aidoku.doubleTapAnimationSpeed },
+                    { store.settings.aidoku.doubleTapAnimationSpeed = $0 }
+                )) {
+                    ForEach(DoubleTapAnimationSpeedOption.allCases) { option in
                         Text(option.title).tag(option)
                     }
+                }
+                Toggle(isOn: binding(
+                    { store.settings.aidoku.showsReadingModeOnStart },
+                    { store.settings.aidoku.showsReadingModeOnStart = $0 }
+                )) {
+                    titleWithSubtitle("Show reading mode", "Briefly show current mode when reader is opened")
+                }
+                Toggle(isOn: binding(
+                    { store.settings.aidoku.showsTapZonesOnStart },
+                    { store.settings.aidoku.showsTapZonesOnStart = $0 }
+                )) {
+                    titleWithSubtitle("Show tap zones overlay", "Briefly show when reader is opened")
+                }
+                Toggle("Animate page transitions", isOn: binding(
+                    { store.settings.aidoku.animatePageTransitions },
+                    { store.settings.aidoku.animatePageTransitions = $0 }
+                ))
+                Toggle(isOn: binding(
+                    { store.settings.aidoku.loadsAheadOnlyOnWifi },
+                    { store.settings.aidoku.loadsAheadOnlyOnWifi = $0 }
+                )) {
+                    titleWithSubtitle(
+                        "Load ahead only on Wi-Fi",
+                        "Saves mobile data by loading only the pages near the one you're reading"
+                    )
                 }
                 HStack(spacing: 8) {
                     Toggle("Auto Webtoon Mode", isOn: $store.settings.autoWebtoonMode)
@@ -151,31 +462,202 @@ struct ReaderSettingsView: View {
                     .accessibilityLabel("About Auto Webtoon Mode")
                 }
                 Toggle("Downsample Images", isOn: $store.settings.aidoku.downsampleImages)
-                Toggle("Show Page Numbers", isOn: $store.settings.showPageNumber)
-                Toggle("Keep the Screen On", isOn: $store.settings.keepScreenOn)
-                Picker("Reader Background Color", selection: $store.settings.readerBackground) {
+            } header: {
+                Text("Reader")
+            }
+
+            Section("Display") {
+                Picker("Default rotation", selection: $store.settings.aidoku.readerOrientation) {
+                    ForEach(ReaderOrientationOption.allCases) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                Picker("Background color", selection: $store.settings.readerBackground) {
                     ForEach(backgroundOptions) { option in
                         Text(option.title).tag(option)
                     }
                 }
-                Picker("Orientation", selection: $store.settings.aidoku.readerOrientation) {
-                    ForEach(ReaderOrientationOption.allCases) { option in
+                Toggle("Fullscreen", isOn: binding(
+                    { store.settings.aidoku.isReaderFullscreen },
+                    { store.settings.aidoku.isReaderFullscreen = $0 }
+                ))
+                Toggle("Keep screen on", isOn: $store.settings.keepScreenOn)
+                Toggle("Show page number", isOn: $store.settings.showPageNumber)
+            }
+
+            Section("E-Ink") {
+                Toggle(isOn: binding(
+                    { store.settings.aidoku.flashesOnPageChange },
+                    { store.settings.aidoku.flashesOnPageChange = $0 }
+                )) {
+                    titleWithSubtitle("Flash on page change", "Reduces ghosting on e-ink displays")
+                }
+            }
+
+            Section("Reading") {
+                Toggle("Skip chapters marked read", isOn: binding(
+                    { store.settings.aidoku.skipsReadChapters },
+                    { store.settings.aidoku.skipsReadChapters = $0 }
+                ))
+                Toggle("Skip filtered chapters", isOn: binding(
+                    { store.settings.aidoku.skipsFilteredChapters },
+                    { store.settings.aidoku.skipsFilteredChapters = $0 }
+                ))
+                Toggle("Skip duplicate chapters", isOn: binding(
+                    { store.settings.aidoku.skipDuplicateChapters },
+                    { store.settings.aidoku.skipDuplicateChapters = $0 }
+                ))
+                Toggle("Always show chapter transition", isOn: binding(
+                    { store.settings.aidoku.alwaysShowsChapterTransition },
+                    { store.settings.aidoku.alwaysShowsChapterTransition = $0 }
+                ))
+            }
+
+            Section("Paged") {
+                NavigationLink {
+                    TapZoneSettingsView(initialMode: .paged)
+                } label: {
+                    LabeledContent("Tap zones") {
+                        Text(store.settings.aidoku.pagedTapZone.title)
+                    }
+                }
+                Picker("Invert tap zones", selection: binding(
+                    { store.settings.aidoku.pagedTapZoneInvert },
+                    { store.settings.aidoku.pagedTapZoneInvert = $0 }
+                )) {
+                    ForEach(TapZoneInvertOption.allCases) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                Picker("Scale type", selection: binding(
+                    { store.settings.aidoku.readerScaleType },
+                    { store.settings.aidoku.readerScaleType = $0 }
+                )) {
+                    ForEach(ScaleTypeOption.allCases) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                Picker("Zoom start position", selection: binding(
+                    { store.settings.aidoku.zoomStartPosition },
+                    { store.settings.aidoku.zoomStartPosition = $0 }
+                )) {
+                    ForEach(ZoomStartPositionOption.allCases) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                Toggle("Crop borders", isOn: binding(
+                    { store.settings.aidoku.cropBorders },
+                    { store.settings.aidoku.cropBorders = $0 }
+                ))
+                Toggle("Automatically zoom into wide images", isOn: binding(
+                    { store.settings.aidoku.zoomsIntoWideImages },
+                    { store.settings.aidoku.zoomsIntoWideImages = $0 }
+                ))
+                Toggle("Pan wide images", isOn: binding(
+                    { store.settings.aidoku.pansWideImages },
+                    { store.settings.aidoku.pansWideImages = $0 }
+                ))
+                Toggle("Split wide pages", isOn: binding(
+                    { store.settings.aidoku.splitsWidePagesPaged },
+                    { newValue in
+                        store.settings.aidoku.splitsWidePagesPaged = newValue
+                        if newValue { store.settings.aidoku.rotatesWidePagesPaged = false }
+                    }
+                ))
+                Toggle("Rotate wide pages to fit", isOn: binding(
+                    { store.settings.aidoku.rotatesWidePagesPaged },
+                    { newValue in
+                        store.settings.aidoku.rotatesWidePagesPaged = newValue
+                        if newValue { store.settings.aidoku.splitsWidePagesPaged = false }
+                    }
+                ))
+                Stepper(
+                    "Pages to Preload: \(store.settings.aidoku.pagesToPreload)",
+                    value: $store.settings.aidoku.pagesToPreload,
+                    in: 1...10
+                )
+                Picker("Page Layout", selection: $store.settings.aidoku.pagedPageLayout) {
+                    ForEach(PagedLayoutOption.allCases) { option in
                         Text(option.title).tag(option)
                     }
                 }
             }
 
-            Section {
-                Picker("Tap Zones", selection: $store.settings.readerTapLayout) {
-                    ForEach(ReaderTapLayout.allCases) { option in
+            Section("Long strip") {
+                NavigationLink {
+                    TapZoneSettingsView(initialMode: .webtoon)
+                } label: {
+                    LabeledContent("Tap zones") {
+                        Text(store.settings.aidoku.webtoonTapZone.title)
+                    }
+                }
+                Picker("Invert tap zones", selection: binding(
+                    { store.settings.aidoku.webtoonTapZoneInvert },
+                    { store.settings.aidoku.webtoonTapZoneInvert = $0 }
+                )) {
+                    ForEach(TapZoneInvertOption.allCases) { option in
                         Text(option.title).tag(option)
                     }
                 }
-                Toggle("Invert Tap Zones", isOn: $store.settings.aidoku.invertTapZones)
-            } header: {
-                Text("Tap Zones")
-            } footer: {
-                Text("Also available from the reading settings menu inside the reader.")
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Side padding")
+                        Spacer()
+                        Text("\(Int(store.settings.aidoku.webtoonSidePadding))%")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Slider(
+                        value: binding<Double>(
+                            { store.settings.aidoku.webtoonSidePadding },
+                            { store.settings.aidoku.webtoonSidePadding = $0.rounded() }
+                        ),
+                        in: 0...25,
+                        step: 1
+                    )
+                }
+                Picker("Sensitivity for hiding menu on scroll", selection: binding(
+                    { store.settings.aidoku.hideMenuOnScrollSensitivity },
+                    { store.settings.aidoku.hideMenuOnScrollSensitivity = $0 }
+                )) {
+                    ForEach(ReaderHideThresholdOption.allCases) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                Toggle("Crop borders", isOn: binding(
+                    { store.settings.aidoku.cropsWebtoonBorders },
+                    { store.settings.aidoku.cropsWebtoonBorders = $0 }
+                ))
+                Toggle("Split wide pages", isOn: binding(
+                    { store.settings.aidoku.splitsWidePagesWebtoon },
+                    { newValue in
+                        store.settings.aidoku.splitsWidePagesWebtoon = newValue
+                        if newValue { store.settings.aidoku.rotatesWidePagesWebtoon = false }
+                    }
+                ))
+                Toggle("Rotate wide pages to fit", isOn: binding(
+                    { store.settings.aidoku.rotatesWidePagesWebtoon },
+                    { newValue in
+                        store.settings.aidoku.rotatesWidePagesWebtoon = newValue
+                        if newValue { store.settings.aidoku.splitsWidePagesWebtoon = false }
+                    }
+                ))
+                Toggle("Double tap to zoom", isOn: binding(
+                    { store.settings.aidoku.allowsWebtoonDoubleTapZoom },
+                    { store.settings.aidoku.allowsWebtoonDoubleTapZoom = $0 }
+                ))
+                Toggle("Disable zoom out", isOn: binding(
+                    { store.settings.aidoku.disablesWebtoonZoomOut },
+                    { store.settings.aidoku.disablesWebtoonZoomOut = $0 }
+                ))
+                Toggle("Infinite Vertical Scroll", isOn: $store.settings.aidoku.verticalInfiniteScroll)
+                Toggle("Auto Scroll", isOn: $store.settings.aidoku.autoScroll)
+                Stepper(
+                    "Auto Scroll Speed: \(store.settings.aidoku.autoScrollSpeed)",
+                    value: $store.settings.aidoku.autoScrollSpeed,
+                    in: 1...10
+                )
+                .disabled(!store.settings.aidoku.autoScroll)
             }
 
             Section {
@@ -203,31 +685,10 @@ struct ReaderSettingsView: View {
             } footer: {
                 Text("Pages shorter than the max height are enlarged on device, up to 4×. Fast and Best use interpolation; Waifu2x and WaifuXL run bundled Core ML models on device, one page at a time. Downsampling still shrinks large pages.")
             }
-
-            Section("Paged") {
-                Stepper(
-                    "Pages to Preload: \(store.settings.aidoku.pagesToPreload)",
-                    value: $store.settings.aidoku.pagesToPreload,
-                    in: 1...10
-                )
-                Picker("Page Layout", selection: $store.settings.aidoku.pagedPageLayout) {
-                    ForEach(PagedLayoutOption.allCases) { option in
-                        Text(option.title).tag(option)
-                    }
-                }
             }
-
-            Section("Webtoon") {
-                Toggle("Infinite Vertical Scroll", isOn: $store.settings.aidoku.verticalInfiniteScroll)
-                Toggle("Auto Scroll", isOn: $store.settings.aidoku.autoScroll)
-                Stepper(
-                    "Auto Scroll Speed: \(store.settings.aidoku.autoScrollSpeed)",
-                    value: $store.settings.aidoku.autoScrollSpeed,
-                    in: 1...10
-                )
-                .disabled(!store.settings.aidoku.autoScroll)
-            }
+            .themedListRow()
         }
+        .themedScreenBackground()
         .navigationTitle("Reader")
         .settingsForm()
         .onChange(of: store.settings) { store.save() }
@@ -250,6 +711,7 @@ private struct UpscalingModelsView: View {
 
     var body: some View {
         Form {
+            Group {
             Section {
                 Text("Pages shorter than the max height are enlarged on device. Fast uses smooth interpolation and Best uses Lanczos resampling through Core Image. Waifu2x is the 2× anime upscaler and WaifuXL is the 2× Real-ESRGAN upscaler; both run as Core ML models on device, one page at a time, and take a moment on the first page while the model loads.")
                     .font(.footnote)
@@ -264,7 +726,10 @@ private struct UpscalingModelsView: View {
                 LabeledContent("Max Image Height", value: "\(store.settings.aidoku.upscaleMaxHeight) px")
                 LabeledContent("Downsample Images", value: store.settings.aidoku.downsampleImages ? "On" : "Off")
             }
+            }
+            .themedListRow()
         }
+        .themedScreenBackground()
         .navigationTitle("Upscaling")
         .settingsForm()
     }
@@ -278,6 +743,7 @@ struct DictionarySettingsView: View {
     var body: some View {
         @Bindable var store = store
         Form {
+            Group {
             Section {
                 Toggle("Dictionary Lookup", isOn: $store.settings.aidoku.dictionaryEnabled)
                 NavigationLink {
@@ -297,7 +763,10 @@ struct DictionarySettingsView: View {
             } footer: {
                 Text("Press and hold text on a page to select, copy or look it up.")
             }
+            }
+            .themedListRow()
         }
+        .themedScreenBackground()
         .navigationTitle("Dictionaries")
         .settingsForm()
         .onChange(of: store.settings) { store.save() }
@@ -309,6 +778,7 @@ private struct VocabularyView: View {
 
     var body: some View {
         List {
+            Group {
             if store.dictionary.vocabulary.isEmpty {
                 ContentUnavailableView {
                     Label("No Saved Words", systemImage: "bookmark")
@@ -326,7 +796,10 @@ private struct VocabularyView: View {
                         }
                     }
             }
+            }
+            .themedListRow()
         }
+        .themedScreenBackground()
         .navigationTitle("Vocabulary")
         .settingsForm()
     }
@@ -341,6 +814,7 @@ struct TrackingSettingsView: View {
 
     var body: some View {
         List {
+            Group {
             Section {
                 ForEach(TrackerService.allCases) { service in
                     HStack {
@@ -366,7 +840,10 @@ struct TrackingSettingsView: View {
             } footer: {
                 Text("Sign in to a tracker here, then link a title from its detail page to sync reading progress.")
             }
+            }
+            .themedListRow()
         }
+        .themedScreenBackground()
         .navigationTitle("Tracking")
         .settingsForm()
         .alert(
@@ -461,6 +938,7 @@ struct AdvancedSettingsView: View {
     var body: some View {
         @Bindable var store = store
         Form {
+            Group {
             Section("Logging") {
                 ShareLink(item: logsText) {
                     Label("Export Logs", systemImage: "square.and.arrow.up")
@@ -489,7 +967,10 @@ struct AdvancedSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            }
+            .themedListRow()
         }
+        .themedScreenBackground()
         .navigationTitle("Advanced")
         .settingsForm()
         .onChange(of: store.settings) { store.save() }
@@ -554,6 +1035,7 @@ private struct LogsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
         }
+        .themedScreenBackground()
         .navigationTitle("Logs")
         .settingsForm()
     }
@@ -564,12 +1046,16 @@ private struct LogsView: View {
 struct AboutSettingsView: View {
     var body: some View {
         Form {
+            Group {
             Section("About") {
                 LabeledContent("App", value: "Tachidoku")
                 LabeledContent("Version", value: bundleValue("CFBundleShortVersionString"))
                 LabeledContent("Build", value: bundleValue("CFBundleVersion"))
             }
+            }
+            .themedListRow()
         }
+        .themedScreenBackground()
         .navigationTitle("About")
         .settingsForm()
     }
@@ -582,11 +1068,78 @@ struct AboutSettingsView: View {
 struct DownloadSettingsView: View {
     @Environment(AppStore.self) private var store
 
+    private func binding<T>(_ get: @escaping () -> T, _ set: @escaping (T) -> Void) -> Binding<T> {
+        Binding(get: get, set: set)
+    }
+
+    private var excludedCategoriesLabel: String {
+        let ids = Set(store.settings.aidoku.excludedDownloadCategories)
+        guard !ids.isEmpty else { return "None" }
+        let names = store.categories.filter { ids.contains($0.id) }.map(\.name)
+        guard !names.isEmpty else { return "None" }
+        if names.count == 1 { return names[0] }
+        return "\(names.count) categories"
+    }
+
     var body: some View {
         @Bindable var store = store
         Form {
+            Group {
             Section {
-                Toggle("Delete Download After Reading", isOn: $store.settings.aidoku.deleteDownloadAfterReading)
+                Toggle("After manually marked as read", isOn: binding(
+                    { store.settings.aidoku.removesAfterMarkedAsRead },
+                    { store.settings.aidoku.removesAfterMarkedAsRead = $0 }
+                ))
+                Picker("After reading automatically delete", selection: binding(
+                    { store.settings.aidoku.deleteAfterReadingOption },
+                    { store.settings.aidoku.deleteAfterReadingOption = $0 }
+                )) {
+                    ForEach(DeleteAfterReadingOption.allCases) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                Toggle("Allow deleting bookmarked chapters", isOn: binding(
+                    { store.settings.aidoku.allowsDeletingBookmarkedChapters },
+                    { store.settings.aidoku.allowsDeletingBookmarkedChapters = $0 }
+                ))
+            } header: {
+                Text("Delete chapters")
+            }
+
+            Section {
+                Toggle("Download new chapters", isOn: binding(
+                    { store.settings.aidoku.downloadsNewChaptersGlobally },
+                    { store.settings.aidoku.downloadsNewChaptersGlobally = $0 }
+                ))
+                NavigationLink {
+                    DownloadExcludedCategoriesView()
+                } label: {
+                    LabeledContent("Excluded categories") {
+                        Text(excludedCategoriesLabel)
+                    }
+                }
+            } header: {
+                Text("Auto-download")
+            }
+
+            Section {
+                Picker("Auto download while reading", selection: binding(
+                    { store.settings.aidoku.autoDownloadWhileReading },
+                    { store.settings.aidoku.autoDownloadWhileReading = $0 }
+                )) {
+                    Text("Disabled").tag(0)
+                    Text("Next 2 unread chapters").tag(2)
+                    Text("Next 3 unread chapters").tag(3)
+                    Text("Next 5 unread chapters").tag(5)
+                    Text("Next 10 unread chapters").tag(10)
+                }
+            } header: {
+                Text("Download ahead")
+            } footer: {
+                Text("Only works if the current chapter + the next one are already downloaded.")
+            }
+
+            Section {
                 Toggle("Parallel Downloads", isOn: $store.settings.parallelDownloads)
             } header: {
                 Text("Downloads")
@@ -603,9 +1156,74 @@ struct DownloadSettingsView: View {
                     }
                 }
             }
+            }
+            .themedListRow()
         }
+        .themedScreenBackground()
         .navigationTitle("Downloads")
         .settingsForm()
+        .onChange(of: store.settings) { store.save() }
+    }
+}
+
+private struct DownloadExcludedCategoriesView: View {
+    @Environment(AppStore.self) private var store
+
+    private func isExcluded(_ id: String) -> Bool {
+        store.settings.aidoku.excludedDownloadCategories.contains(id)
+    }
+
+    private func toggle(_ id: String) {
+        var ids = store.settings.aidoku.excludedDownloadCategories
+        if let index = ids.firstIndex(of: id) {
+            ids.remove(at: index)
+        } else {
+            ids.append(id)
+        }
+        store.settings.aidoku.excludedDownloadCategories = ids
+        store.save()
+    }
+
+    var body: some View {
+        List {
+            Group {
+                if store.categories.isEmpty {
+                    ContentUnavailableView {
+                        Label("No Categories", systemImage: "folder")
+                    } description: {
+                        Text("Categories you create in the library appear here.")
+                    }
+                } else {
+                    Section {
+                        ForEach(store.categories) { category in
+                            Button {
+                                toggle(category.id)
+                            } label: {
+                                HStack {
+                                    Text(category.name)
+                                        .foregroundStyle(.primary)
+                                    Spacer(minLength: 8)
+                                    if isExcluded(category.id) {
+                                        Image(systemName: "checkmark")
+                                            .font(.body.weight(.semibold))
+                                            .foregroundStyle(.tint)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(category.name)
+                            .accessibilityAddTraits(isExcluded(category.id) ? [.isSelected] : [])
+                        }
+                    } footer: {
+                        Text("Entries in excluded categories are not automatically downloaded.")
+                    }
+                }
+            }
+            .themedListRow()
+        }
+        .themedScreenBackground()
+        .navigationTitle("Excluded categories")
+        .navigationBarTitleDisplayMode(.inline)
         .onChange(of: store.settings) { store.save() }
     }
 }

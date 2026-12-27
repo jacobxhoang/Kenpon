@@ -124,11 +124,22 @@ extension VirtualMachine {
             return .object(vm.allocateForeign("android.webkit.WebSettings", view.settings))
         }
         register("android.webkit.WebView.loadUrl(Ljava/lang/String;)V") { vm, args in
-            vm.loadWebView(vm.handle(args, 0), address: vm.text(args, 1))
+            vm.loadWebView(vm.handle(args, 0), address: vm.text(args, 1), headers: [:])
             return .void
         }
         register("android.webkit.WebView.loadUrl(Ljava/lang/String;Ljava/util/Map;)V") { vm, args in
-            vm.loadWebView(vm.handle(args, 0), address: vm.text(args, 1))
+            var headers: [String: String] = [:]
+            if let map = vm.payload(at: vm.handle(args, 2), as: NativeMap.self) {
+                for (key, value) in map.entries {
+                    let name = vm.string(at: map.keyHandles[key] ?? 0) ?? key
+                    headers[name] = vm.string(at: value) ?? vm.textOf(value)
+                }
+            }
+            vm.loadWebView(vm.handle(args, 0), address: vm.text(args, 1), headers: headers)
+            return .void
+        }
+        register("android.webkit.WebView.postUrl(Ljava/lang/String;[B)V") { vm, args in
+            vm.loadWebView(vm.handle(args, 0), address: vm.text(args, 1), headers: [:])
             return .void
         }
         register("android.webkit.WebView.loadData(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V") { vm, args in
@@ -136,6 +147,9 @@ extension VirtualMachine {
             return .void
         }
         register("android.webkit.WebView.loadDataWithBaseURL(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V") { vm, args in
+            let view = try vm.webView(args, 0, "WebView.loadDataWithBaseURL")
+            let base = vm.string(at: vm.handle(args, 1)) ?? ""
+            if !base.isEmpty { view.url = base }
             vm.showWebView(vm.handle(args, 0), html: vm.text(args, 2))
             return .void
         }
@@ -148,8 +162,13 @@ extension VirtualMachine {
             let answer = view.page?.evaluate(script) ?? vm.webViewScript(view, script: script)
             vm.pumpPageEvents(view, handle: vm.handle(args, 0))
             if callback != 0 {
-                let text = answer as? String
-                let literal = text ?? vm.jsonLiteral(answer)
+                // Android hands the callback JSON text: a string comes quoted and escaped.
+                let literal: String
+                if view.page != nil, let text = answer as? String {
+                    literal = text
+                } else {
+                    literal = vm.jsonLiteral(answer)
+                }
                 _ = try? vm.call(
                     method: "onReceiveValue",
                     descriptor: "(Ljava/lang/Object;)V",
@@ -166,7 +185,7 @@ extension VirtualMachine {
         }
         register("android.webkit.WebView.reload()V") { vm, args in
             if let view = vm.payload(at: vm.handle(args, 0), as: NativeWebView.self), !view.url.isEmpty {
-                vm.loadWebView(vm.handle(args, 0), address: view.url)
+                vm.loadWebView(vm.handle(args, 0), address: view.url, headers: [:])
             }
             return .void
         }
@@ -223,13 +242,62 @@ extension VirtualMachine {
             "setJavaScriptCanOpenWindowsAutomatically", "setDisplayZoomControls", "setAllowFileAccess",
             "setAllowContentAccess", "setMediaPlaybackRequiresUserGesture", "setSaveFormData",
             "setAppCacheEnabled", "setLoadsImagesAutomatically", "setBlockNetworkImage",
+            "setSupportMultipleWindows", "setAllowFileAccessFromFileURLs", "setAllowUniversalAccessFromFileURLs",
+            "setOffscreenPreRaster", "setSafeBrowsingEnabled", "setGeolocationEnabled", "setNeedInitialFocus",
+            "setBlockNetworkLoads",
+            "setAllowMixedContent", "setForceDarkAllowed", "setAlgorithmicDarkeningAllowed",
+            "setShowExpandButtons", "setSavePassword", "setEnableSmoothTransition", "setTextAutosizingEnabled",
         ] {
             register("\(settings).\(method)(Z)V") { _, _ in .void }
         }
         for (method, type) in [
-            ("setMixedContentMode", "I"), ("setCacheMode", "I"),
+            ("setMixedContentMode", "I"), ("setCacheMode", "I"), ("setTextZoom", "I"),
+            ("setDefaultFontSize", "I"), ("setDefaultFixedFontSize", "I"), ("setMinimumFontSize", "I"),
+            ("setMinimumLogicalFontSize", "I"), ("setForceDark", "I"),
+            ("setDefaultTextEncodingName", "Ljava/lang/String;"),
+            ("setStandardFontFamily", "Ljava/lang/String;"), ("setFixedFontFamily", "Ljava/lang/String;"),
+            ("setSansSerifFontFamily", "Ljava/lang/String;"), ("setSerifFontFamily", "Ljava/lang/String;"),
+            ("setCursiveFontFamily", "Ljava/lang/String;"), ("setFantasyFontFamily", "Ljava/lang/String;"),
+            ("setLayoutAlgorithm", "Landroid/webkit/WebSettings$LayoutAlgorithm;"),
+            ("setPluginState", "Landroid/webkit/WebSettings$PluginState;"),
+            ("setRenderPriority", "Landroid/webkit/WebSettings$RenderPriority;"),
         ] {
             register("\(settings).\(method)(\(type))V") { _, _ in .void }
+        }
+        for method in ["setDatabasePath", "setGeolocationDatabasePath", "setAppCachePath"] {
+            register("\(settings).\(method)(Ljava/lang/String;)V") { _, _ in .void }
+        }
+        register("\(settings).getJavaScriptEnabled()Z") { _, _ in .int(1) }
+        register("\(settings).getDomStorageEnabled()Z") { _, _ in .int(1) }
+        register("\(settings).getLoadsImagesAutomatically()Z") { _, _ in .int(1) }
+
+        register("android.webkit.WebView.setDownloadListener(Landroid/webkit/DownloadListener;)V") { _, _ in .void }
+        register("android.webkit.WebView.setFindListener(Landroid/webkit/FindListener;)V") { _, _ in .void }
+        register("android.webkit.WebView.setHorizontalScrollBarEnabled(Z)V") { _, _ in .void }
+        register("android.webkit.WebView.setVerticalScrollBarEnabled(Z)V") { _, _ in .void }
+        register("android.webkit.WebView.setLayerType(ILandroid/graphics/Paint;)V") { _, _ in .void }
+        register("android.webkit.WebView.setWebContentsDebuggingEnabled(Z)V") { _, _ in .void }
+        register("android.webkit.WebView.canGoBack()Z") { _, _ in .int(0) }
+        register("android.webkit.WebView.canGoForward()Z") { _, _ in .int(0) }
+        register("android.webkit.WebView.goBack()V") { _, _ in .void }
+        register("android.webkit.WebView.goForward()V") { _, _ in .void }
+        register("android.webkit.WebView.getFavicon()Landroid/graphics/Bitmap;") { _, _ in .object(0) }
+        register("android.webkit.WebView.getCertificate()Landroid/net/http/SslCertificate;") { _, _ in .object(0) }
+        register("android.webkit.WebView.getHitTestResult()Landroid/webkit/WebView$HitTestResult;") { _, _ in .object(0) }
+        register("android.webkit.WebView.isVerticalScrollBarEnabled()Z") { _, _ in .int(0) }
+        register("android.webkit.WebView.isHorizontalScrollBarEnabled()Z") { _, _ in .int(0) }
+        register("android.webkit.WebView.pageUp(Z)Z") { _, _ in .int(0) }
+        register("android.webkit.WebView.pageDown(Z)Z") { _, _ in .int(0) }
+        register("android.webkit.WebView.clearSslPreferences()V") { _, _ in .void }
+        register("android.webkit.WebView.clearMatches()V") { _, _ in .void }
+        register("android.webkit.WebView.setOverScrollMode(I)V") { _, _ in .void }
+        register("android.webkit.WebView.setScrollBarStyle(I)V") { _, _ in .void }
+        register("android.webkit.WebView.setPadding(IIII)V") { _, _ in .void }
+        register("android.webkit.WebView.saveState(Landroid/os/Bundle;)Landroid/webkit/WebBackForwardList;") { _, _ in .object(0) }
+        register("android.webkit.WebView.restoreState(Landroid/os/Bundle;)Landroid/webkit/WebBackForwardList;") { _, _ in .object(0) }
+        register("android.webkit.WebView.getSettings()Landroid/webkit/WebSettings;") { vm, args in
+            let view = try vm.webView(args, 0, "WebView.getSettings")
+            return .object(vm.allocateForeign("android.webkit.WebSettings", view.settings))
         }
     }
 
@@ -237,7 +305,7 @@ extension VirtualMachine {
     /// site's scripts run — and, when the extension gave the page Java objects to call, they hear
     /// what it sends them before the call returns, which is how a source that signs its requests
     /// with the site's own script gets its keys.
-    func loadWebView(_ handle: UInt32, address: String) {
+    func loadWebView(_ handle: UInt32, address: String, headers: [String: String] = [:]) {
         guard let view = payload(at: handle, as: NativeWebView.self) else { return }
         view.url = address
         view.html = ""
@@ -245,8 +313,9 @@ extension VirtualMachine {
 
         if let makePage = makeLivePage, let page = makePage() {
             view.page = page
-            page.loadAddress(address, userAgent: userAgent, interfaces: Array(view.interfaces.keys))
+            page.loadAddress(address, userAgent: userAgent, interfaces: Array(view.interfaces.keys), headers: headers)
             page.settle(timeout: Self.pageTimeout)
+            exportCookies(from: page)
             view.html = page.html()
             view.title = page.title()
             notifyWebClient(view, handle: handle, started: true)
@@ -267,6 +336,14 @@ extension VirtualMachine {
         notifyWebClient(view, handle: handle, started: false)
     }
 
+    /// Hands the page's cookies to the store every request and later page reads.
+    private func exportCookies(from page: LiveWebPage) {
+        for cookie in page.cookies() {
+            WebCookieStore.shared.store(cookie)
+        }
+        WebCookieStore.shared.syncFromWebKitIfNeeded(maxAge: 0)
+    }
+
     /// Shows HTML the extension handed over instead of a page from the web. A page built this
     /// way is where a source's own signing script runs.
     func showWebView(_ handle: UInt32, html: String) {
@@ -282,6 +359,7 @@ extension VirtualMachine {
                 interfaces: Array(view.interfaces.keys)
             )
             page.settle(timeout: Self.pageTimeout)
+            exportCookies(from: page)
             notifyWebClient(view, handle: handle, started: true)
             pumpPageEvents(view, handle: handle)
             notifyWebClient(view, handle: handle, started: false)

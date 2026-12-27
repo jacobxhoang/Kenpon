@@ -22,6 +22,7 @@ struct ReaderChaptersSheet: View {
 
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.appTheme) private var theme
 
     @State private var query = ""
     @State private var order: ChapterOrder = .newest
@@ -61,6 +62,7 @@ struct ReaderChaptersSheet: View {
                     list
                 }
             }
+            .themedScreenBackground()
             .navigationTitle("Chapters")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, prompt: "Search chapters")
@@ -108,6 +110,7 @@ struct ReaderChaptersSheet: View {
                         Text("No chapter matches that search.")
                     }
                 }
+                .themedListRow()
             }
             .listStyle(.insetGrouped)
             .onAppear {
@@ -124,20 +127,20 @@ struct ReaderChaptersSheet: View {
         return HStack(spacing: 12) {
             ZStack {
                 Circle()
-                    .fill(isRead ? Color.accentColor.opacity(0.15) : Color.secondary.opacity(0.10))
+                    .fill(isRead ? theme.primary.opacity(0.15) : Color.secondary.opacity(0.10))
                 Text(chapter.numberText)
                     .font(.caption2.weight(.semibold))
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.9)
-                    .foregroundStyle(isRead ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(isRead ? theme.primary : Color.secondary)
             }
             .frame(width: 30, height: 30)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(chapter.name)
                     .font(.subheadline.weight(isCurrent ? .semibold : .regular))
-                    .foregroundStyle(isCurrent ? Color.accentColor : (isRead ? .secondary : .primary))
+                    .foregroundStyle(isCurrent ? theme.primary : (isRead ? .secondary : .primary))
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
 
@@ -148,6 +151,13 @@ struct ReaderChaptersSheet: View {
             }
 
             Spacer(minLength: 0)
+
+            if store.isBookmarked(chapter) {
+                Image(systemName: "bookmark.fill")
+                    .font(.footnote)
+                    .foregroundStyle(theme.primary)
+                    .accessibilityLabel("Bookmarked")
+            }
 
             if isCurrent {
                 Image(systemName: "book.fill")
@@ -173,8 +183,15 @@ struct ReaderChaptersSheet: View {
             }
         } else {
             Button("Mark read", systemImage: "checkmark.circle") {
-                store.markRead(chapter, manga: manga)
+                store.markRead(chapter, manga: manga, manual: true)
             }
+        }
+
+        Button(
+            store.isBookmarked(chapter) ? "Unbookmark chapter" : "Bookmark chapter",
+            systemImage: store.isBookmarked(chapter) ? "bookmark.fill" : "bookmark"
+        ) {
+            store.toggleBookmark(chapter)
         }
 
         if store.downloads.state(of: chapter) == .downloaded {
@@ -190,7 +207,7 @@ struct ReaderChaptersSheet: View {
 
     /// The date, and the scanlation group when the chapter names one.
     private func detail(_ chapter: Chapter) -> String {
-        let date = chapter.dateUpload.formatted(date: .abbreviated, time: .omitted)
+        let date = DisplayFormat.date(chapter.dateUpload, settings: store.settings.aidoku)
         guard let scanlator = chapter.scanlator, !scanlator.isEmpty else { return date }
         return "\(date) · \(scanlator)"
     }
@@ -199,6 +216,7 @@ struct ReaderChaptersSheet: View {
         var pieces = [chapter.name]
         if isCurrent { pieces.append("reading now") }
         if isRead { pieces.append("read") }
+        if store.isBookmarked(chapter) { pieces.append("bookmarked") }
         return pieces.joined(separator: ", ")
     }
 

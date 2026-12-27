@@ -316,7 +316,8 @@ extension VirtualMachine {
     private func installMapFunctionalStandIns() {
         let owners = [
             "java.util.Map", "java.util.HashMap", "java.util.LinkedHashMap",
-            "java.util.TreeMap", "java.util.SortedMap", "java.util.concurrent.ConcurrentHashMap",
+            "java.util.TreeMap", "java.util.SortedMap", "java.util.IdentityHashMap",
+            "java.util.concurrent.ConcurrentHashMap",
             "kotlin.collections.MutableMap", "kotlin.collections.Map",
         ]
         for owner in owners {
@@ -362,9 +363,15 @@ extension VirtualMachine {
                 let key = vm.mapKey(keyHandle)
                 if let existing = map.entries[key] { return .object(existing) }
                 let function = vm.handle(args, 2)
-                guard let outcome = try? vm.callLambda(function, [.object(keyHandle)]),
-                      case .object(let result) = outcome, result != 0 else { return .object(0) }
+                let outcome: RuntimeValue
+                do {
+                    outcome = try vm.callLambda(function, [.object(keyHandle)])
+                } catch {
+                    return .object(0)
+                }
+                guard case .object(let result) = outcome, result != 0 else { return .object(0) }
                 map.entries[key] = result
+                if vm.string(at: keyHandle) == nil { map.keyHandles[key] = keyHandle }
                 return .object(result)
             }
             register("\(owner).computeIfPresent(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;") { vm, args in
@@ -607,11 +614,17 @@ extension VirtualMachine {
         register("\(owner).cast(Ljava/lang/Object;)Ljava/lang/Object;") { vm, args in
             .object(vm.handle(args, 1))
         }
-        register("\(owner).getField(Ljava/lang/String;)Ljava/lang/reflect/Field;") { vm, _ in
-            .object(vm.runtimeInstance("java.lang.reflect.Field"))
-        }
-        register("\(owner).getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;") { vm, _ in
-            .object(vm.runtimeInstance("java.lang.reflect.Field"))
+        for method in ["getField", "getDeclaredField"] {
+            register("\(owner).\(method)(Ljava/lang/String;)Ljava/lang/reflect/Field;") { vm, args in
+                var declaring = ""
+                if case .classObject(let name)? = vm.object(at: vm.handle(args, 0)) {
+                    declaring = DexFile.className(from: name)
+                }
+                return .object(vm.allocateForeign(
+                    "java.lang.reflect.Field",
+                    NativeSweepReflectField(owner: declaring, name: vm.text(args, 1))
+                ))
+            }
         }
         for (name, descriptor) in [
             ("getFields()[Ljava/lang/reflect/Field;", "[Ljava/lang/reflect/Field;"),
@@ -947,6 +960,14 @@ extension VirtualMachine {
                 }
                 reader.offset = cursor
                 return .object(vm.stringHandle(line))
+            }
+            register("\(owner).read()I") { vm, args in
+                guard let reader = vm.reader(args, 0, "read") else { return .int(-1) }
+                let text = reader.text as NSString
+                guard reader.offset < text.length else { return .int(-1) }
+                let unit = text.character(at: reader.offset)
+                reader.offset += 1
+                return .int(Int32(unit))
             }
             register("\(owner).read([C)I") { vm, args in
                 guard let reader = vm.reader(args, 0, "read"),

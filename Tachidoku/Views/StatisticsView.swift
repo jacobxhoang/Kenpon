@@ -36,6 +36,7 @@ struct StatisticsView: View {
 
     var body: some View {
         List {
+            Group {
             Section("Reading") {
                 LabeledContent("Today", value: ReadingTime.formatted(time.today))
                 LabeledContent("This week", value: ReadingTime.formatted(time.thisWeek))
@@ -83,7 +84,10 @@ struct StatisticsView: View {
                     .listRowBackground(Color.clear)
                 }
             }
+            }
+            .themedListRow()
         }
+        .themedScreenBackground()
         .navigationTitle("Statistics")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

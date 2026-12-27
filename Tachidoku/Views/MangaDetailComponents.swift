@@ -7,8 +7,8 @@
 //  summary.
 //
 
-import SafariServices
 import SwiftUI
+import WebKit
 
 /// The seasons list on an anime title's page: loading, error with retry, or the season rows.
 struct MangaSeasonsSection: View {
@@ -136,7 +136,9 @@ struct LimitedSummaryHeightKey: PreferenceKey {
 /// A small label in the details header: the status, the kind, the source.
 struct DetailLabelPill: View {
     let text: String
-    var background = Color(uiColor: .tertiarySystemFill)
+    var background: Color? = nil
+
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         Text(text)
@@ -145,7 +147,7 @@ struct DetailLabelPill: View {
             .font(.footnote.weight(.medium))
             .padding(.vertical, 5)
             .padding(.horizontal, 10)
-            .background(background)
+            .background(background ?? theme.surfaceVariant)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
@@ -154,28 +156,131 @@ struct DetailLabelPill: View {
 /// a soft grey otherwise.
 struct DetailActionButtonStyle: ButtonStyle {
     var selected = false
+    var primary: Color = .accentColor
+    var onPrimary: Color = .white
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(selected ? Color.white : Color.accentColor)
+            .foregroundStyle(selected ? onPrimary : primary)
             .opacity(configuration.isPressed ? 0.45 : 1)
             .font(.callout.weight(.bold))
             .frame(width: 46, height: 46)
-            .background(selected ? Color.accentColor : Color(uiColor: .secondarySystemFill))
+            .background(selected ? primary : primary.opacity(0.15))
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .contentShape(Rectangle())
     }
 }
 
-/// The page source in the system's browser, kept inside the app.
-struct SafariView: UIViewControllerRepresentable {
+/// A site opened for real inside the app: the same WebKit cookie store, user agent and
+/// session the extension's own checks use, so signing in here signs the source in too.
+struct SafariView: View {
     let url: URL
 
-    func makeUIViewController(context: Context) -> SFSafariViewController {
-        SFSafariViewController(url: url)
+    @Environment(\.dismiss) private var dismiss
+    @State private var handle = BrowserHandle()
+
+    var body: some View {
+        NavigationStack {
+            BrowserWebView(url: url, handle: handle)
+                .ignoresSafeArea(edges: .bottom)
+                .navigationTitle(url.host ?? "Browser")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") {
+                            handle.webView?.stopLoading()
+                            Task { await ExtensionStore.shared.importWebViewCookiesToHost() }
+                            dismiss()
+                        }
+                    }
+                    ToolbarItemGroup(placement: .bottomBar) {
+                        Button {
+                            handle.webView?.goBack()
+                        } label: {
+                            Image(systemName: "chevron.left")
+                        }
+                        .accessibilityLabel("Back")
+
+                        Button {
+                            handle.webView?.goForward()
+                        } label: {
+                            Image(systemName: "chevron.right")
+                        }
+                        .accessibilityLabel("Forward")
+
+                        Spacer()
+
+                        Button {
+                            handle.webView?.reload()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .accessibilityLabel("Reload")
+                    }
+                }
+                .onDisappear {
+                    Task { await ExtensionStore.shared.importWebViewCookiesToHost() }
+                }
+        }
+    }
+}
+
+private final class BrowserHandle {
+    weak var webView: WKWebView?
+}
+
+private struct BrowserWebView: UIViewRepresentable {
+    let url: URL
+    let handle: BrowserHandle
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .default()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.customUserAgent = ExtensionStore.shared.userAgent
+        webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
+        webView.allowsBackForwardNavigationGestures = true
+        handle.webView = webView
+
+        var request = URLRequest(url: url)
+        request.setValue(ExtensionStore.shared.userAgent, forHTTPHeaderField: "User-Agent")
+        let cookies = WebCookieStore.shared.cookies(for: url).compactMap(\.httpCookie)
+        if cookies.isEmpty {
+            webView.load(request)
+        } else {
+            let store = configuration.websiteDataStore.httpCookieStore
+            let group = DispatchGroup()
+            for cookie in cookies {
+                group.enter()
+                store.setCookie(cookie) { group.leave() }
+            }
+            group.notify(queue: .main) { webView.load(request) }
+        }
+        return webView
     }
 
-    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
+    func updateUIView(_ webView: WKWebView, context: Context) {}
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            Task { await ExtensionStore.shared.importWebViewCookiesToHost() }
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            webView.load(navigationAction.request)
+            return nil
+        }
+    }
 }
 
 /// Progress on MyAnimeList and AniList for a title, opened from the tracker button of its page.
@@ -211,8 +316,10 @@ struct MangaTrackingSheet: View {
                         .frame(minHeight: 44)
                     }
                     .frame(minHeight: 44)
+                    .themedListRow()
                 }
             }
+            .themedScreenBackground()
             .navigationTitle("Tracking")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

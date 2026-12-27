@@ -90,7 +90,9 @@ final class ExtensionStore {
 
         // An extension installed while the list was being read stays in the list.
         let known = Set(extensions.map(\.packageName))
-        extensions = loaded.filter { !known.contains($0.packageName) } + extensions
+        var seen = known
+        let fresh = loaded.filter { seen.insert($0.packageName).inserted }
+        extensions = fresh + extensions
         extensions.sort { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
         revision += 1
     }
@@ -240,11 +242,7 @@ final class ExtensionStore {
 
     /// The cookies the app's web views hold for a URL.
     func webViewCookies(for url: URL) async -> [HTTPCookie] {
-        let all: [HTTPCookie] = await withCheckedContinuation { continuation in
-            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
-                continuation.resume(returning: cookies)
-            }
-        }
+        let all = await allWebViewCookies()
         guard let host = url.host?.lowercased() else { return [] }
         let path = url.path.isEmpty ? "/" : url.path
         return all.filter { cookie in
@@ -254,6 +252,38 @@ final class ExtensionStore {
             let cookiePath = cookie.path.isEmpty ? "/" : cookie.path
             let pathMatches = cookiePath == "/" || path.hasPrefix(cookiePath)
             return hostMatches && pathMatches
+        }
+    }
+
+    /// Every cookie the app's web views hold, whatever site it came from.
+    func allWebViewCookies() async -> [HTTPCookie] {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async {
+                WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+                    continuation.resume(returning: cookies)
+                }
+            }
+        }
+    }
+
+    /// Hands everything the in-app browser or a check earned to the host's extensions and
+    /// the interpreter's cookie store, so a sign-in made once is seen by every source.
+    func importWebViewCookiesToHost() async {
+        let cookies = await allWebViewCookies()
+        for cookie in cookies {
+            WebCookieStore.shared.store(WebCookieStore.stored(cookie))
+            HTTPCookieStorage.shared.setCookie(cookie)
+        }
+        guard ExtensionRuntime.shared.isBundled else { return }
+        var groups: [String: [HTTPCookie]] = [:]
+        for cookie in cookies {
+            let domain = cookie.domain.hasPrefix(".") ? String(cookie.domain.dropFirst()) : cookie.domain
+            guard !domain.isEmpty else { continue }
+            groups[domain, default: []].append(cookie)
+        }
+        for (domain, list) in groups {
+            guard let url = URL(string: "https://\(domain)/") else { continue }
+            try? await passCookiesToHost(list, for: url)
         }
     }
 
@@ -275,6 +305,7 @@ final class ExtensionStore {
             )
         }
         for cookie in cookies {
+            WebCookieStore.shared.store(WebCookieStore.stored(cookie))
             HTTPCookieStorage.shared.setCookie(cookie)
         }
     }
@@ -283,7 +314,9 @@ final class ExtensionStore {
     func removeClearance(for url: URL) async {
         for cookie in await webViewCookies(for: url) where cookie.isSiteClearance {
             await withCheckedContinuation { continuation in
-                WKWebsiteDataStore.default().httpCookieStore.delete(cookie) { continuation.resume() }
+                DispatchQueue.main.async {
+                    WKWebsiteDataStore.default().httpCookieStore.delete(cookie) { continuation.resume() }
+                }
             }
         }
     }

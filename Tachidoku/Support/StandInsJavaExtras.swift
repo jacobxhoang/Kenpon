@@ -21,15 +21,71 @@ final class NativeAtomicLong {
 
 /// A byte array with a read cursor, as a java.nio.ByteBuffer keeps one.
 final class NativeByteBuffer {
-    let data: Data
+    var data: Data
     var position = 0
+    var limitValue: Int?
+    var littleEndian = false
 
     init(_ data: Data) {
         self.data = data
     }
 
+    var limit: Int {
+        get { min(limitValue ?? data.count, data.count) }
+        set { limitValue = min(max(newValue, 0), data.count) }
+    }
+
+    var capacity: Int {
+        data.count
+    }
+
     var remaining: Int {
-        max(data.count - position, 0)
+        max(limit - position, 0)
+    }
+
+    func readByte(at index: Int) -> UInt8 {
+        guard data.indices.contains(index) else { return 0 }
+        return data[data.startIndex + index]
+    }
+
+    func readBytes(at index: Int, count: Int) -> Data {
+        guard count > 0, index >= 0, index < data.count else { return Data() }
+        let end = min(index + count, data.count)
+        return data.subdata(in: index..<end)
+    }
+
+    func writeByte(_ byte: UInt8, at index: Int) {
+        guard index >= 0 else { return }
+        if index < data.count {
+            data[index] = byte
+        } else {
+            if index > data.count { data.append(contentsOf: Array(repeating: 0, count: index - data.count)) }
+            data.append(byte)
+        }
+    }
+
+    func writeBytes(_ bytes: [UInt8], at index: Int) {
+        for (offset, byte) in bytes.enumerated() {
+            writeByte(byte, at: index + offset)
+        }
+    }
+
+    func integer(size: Int, at index: Int) -> Int64 {
+        let bytes = Array(readBytes(at: index, count: size))
+        if bytes.count < size { return 0 }
+        var value: UInt64 = 0
+        let ordered = littleEndian ? bytes.reversed() : bytes
+        for byte in ordered { value = (value << 8) | UInt64(byte) }
+        return Int64(bitPattern: value)
+    }
+
+    func writeInteger(_ value: Int64, size: Int, at index: Int) {
+        var bytes: [UInt8] = []
+        for shift in stride(from: (size - 1) * 8, through: 0, by: -8) {
+            bytes.append(UInt8(truncatingIfNeeded: UInt64(bitPattern: value) >> UInt64(shift)))
+        }
+        if littleEndian { bytes.reverse() }
+        writeBytes(bytes, at: index)
     }
 }
 
@@ -39,6 +95,15 @@ final class NativeUByteArray {
 
     init(_ array: UInt32) {
         self.array = array
+    }
+}
+
+/// A Kotlin property reference's name, kept for reflection's getName().
+final class NativePropertyRefName {
+    let name: String
+
+    init(_ name: String) {
+        self.name = name
     }
 }
 
@@ -65,6 +130,17 @@ extension VirtualMachine {
         installRangeIterableStandIns()
         installClassForNameCheck()
         installHeadersFromBuilder()
+        for owner in [
+            "kotlin.reflect.KProperty", "kotlin.jvm.internal.PropertyReference",
+            "kotlin.jvm.internal.PropertyReference0Impl", "kotlin.jvm.internal.PropertyReference1Impl",
+            "kotlin.jvm.internal.PropertyReference2Impl", "kotlin.jvm.internal.MutablePropertyReference0Impl",
+            "kotlin.jvm.internal.MutablePropertyReference1Impl", "kotlin.jvm.internal.MutablePropertyReference2Impl",
+        ] {
+            register("\(owner).getName()Ljava/lang/String;") { vm, args in
+                let name = vm.payload(at: vm.handle(args, 0), as: NativePropertyRefName.self)?.name ?? ""
+                return .object(vm.stringHandle(name))
+            }
+        }
     }
 
     private func installRangeIterableStandIns() {
@@ -136,19 +212,36 @@ extension VirtualMachine {
         if let box = payload(at: handle, as: NativeDoubleBox.self) { return "#d\(box.value)" }
         if let value = payload(at: handle, as: NativeEnum.self) { return "#e\(value.name)" }
         if let json = jsonElement(at: handle) { return "#j\(jsonText(from: handle))" }
+        // A SerialDescriptor is keyed by the object itself in the proto schema cache:
+        // two list descriptors share the serial name "kotlin.collections.ArrayList"
+        // while their element descriptors differ.
+        if payload(at: handle, as: NativeSerialDescriptor.self) != nil { return "#d\(handle)" }
         return "#o\(stringValue(of: handle))"
+    }
+
+    /// Stores an entry under the key object the package passed, keeping that
+    /// object so keySet and entrySet hand back the same kind of key.
+    func setMapEntry(_ map: NativeMap, key: UInt32, value: UInt32) {
+        let text = mapKey(key)
+        map.entries[text] = value
+        if string(at: key) == nil {
+            map.keyHandles[text] = key
+        } else {
+            map.keyHandles[text] = nil
+        }
     }
 
     private func installMapKeyStandIns() {
         let owners = [
             "java.util.Map", "java.util.HashMap", "java.util.LinkedHashMap",
-            "java.util.TreeMap", "java.util.EnumMap", "java.util.concurrent.ConcurrentHashMap",
-            "kotlin.collections.MapBuilder",
+            "java.util.TreeMap", "java.util.EnumMap", "java.util.IdentityHashMap",
+            "java.util.concurrent.ConcurrentHashMap", "kotlin.collections.MapBuilder",
         ]
         for owner in owners {
             register("\(owner).get(Ljava/lang/Object;)Ljava/lang/Object;") { vm, args in
                 let map = try vm.map(args, 0, "\(owner).get")
-                return .object(map.entries[vm.mapKey(vm.handle(args, 1))] ?? 0)
+                let key = vm.mapKey(vm.handle(args, 1))
+                return .object(map.entries[key] ?? 0)
             }
             register("\(owner).getOrDefault(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") { vm, args in
                 let map = try vm.map(args, 0, "\(owner).getOrDefault")
@@ -296,37 +389,253 @@ extension VirtualMachine {
             }
             return .object(vm.allocateForeign("java.nio.ByteBuffer", NativeByteBuffer(data)))
         }
+        register("java.nio.ByteBuffer.allocate(I)Ljava/nio/ByteBuffer;") { vm, args in
+            let count = max(Int(vm.int(args, 0)), 0)
+            return .object(vm.allocateForeign("java.nio.ByteBuffer", NativeByteBuffer(Data(count: count))))
+        }
+        register("java.nio.ByteBuffer.allocateDirect(I)Ljava/nio/ByteBuffer;") { vm, args in
+            let count = max(Int(vm.int(args, 0)), 0)
+            return .object(vm.allocateForeign("java.nio.ByteBuffer", NativeByteBuffer(Data(count: count))))
+        }
         register("java.nio.ByteBuffer.order(Ljava/nio/ByteOrder;)Ljava/nio/ByteBuffer;") { vm, args in
-            .object(vm.handle(args, 0))
+            if let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) {
+                let name = vm.payload(at: vm.handle(args, 1), as: NativeEnum.self)?.name ?? ""
+                buffer.littleEndian = name.contains("LITTLE")
+            }
+            return .object(vm.handle(args, 0))
+        }
+        register("java.nio.ByteBuffer.order()Ljava/nio/ByteOrder;") { vm, args in
+            let little = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self)?.littleEndian ?? false
+            let name = little ? "LITTLE_ENDIAN" : "BIG_ENDIAN"
+            return .object(vm.enumConstant(owner: "java.nio.ByteOrder", names: ["BIG_ENDIAN", "LITTLE_ENDIAN"], wanted: name))
+        }
+        register("java.nio.ByteBuffer.get()B") { vm, args in
+            guard let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self),
+                  buffer.position < buffer.limit
+            else { return .int(0) }
+            let byte = buffer.readByte(at: buffer.position)
+            buffer.position += 1
+            return .int(Int32(Int8(bitPattern: byte)))
+        }
+        register("java.nio.ByteBuffer.get(I)B") { vm, args in
+            guard let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) else { return .int(0) }
+            return .int(Int32(Int8(bitPattern: buffer.readByte(at: Int(vm.int(args, 1))))))
+        }
+        register("java.nio.ByteBuffer.get([B)Ljava/nio/ByteBuffer;") { vm, args in
+            guard let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) else { return .object(vm.handle(args, 0)) }
+            let count = min(buffer.remaining, max(0, self.lengthOfArray(vm, vm.handle(args, 1)) - 0))
+            let bytes = Array(buffer.readBytes(at: buffer.position, count: count))
+            buffer.position += bytes.count
+            self.writeArray(vm, handle: vm.handle(args, 1), at: 0, bytes: bytes)
+            return .object(vm.handle(args, 0))
+        }
+        register("java.nio.ByteBuffer.get([BII)Ljava/nio/ByteBuffer;") { vm, args in
+            guard let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) else { return .object(vm.handle(args, 0)) }
+            let offset = Int(vm.int(args, 2))
+            let length = min(Int(vm.int(args, 3)), buffer.remaining)
+            let bytes = Array(buffer.readBytes(at: buffer.position, count: max(length, 0)))
+            buffer.position += bytes.count
+            self.writeArray(vm, handle: vm.handle(args, 1), at: offset, bytes: bytes)
+            return .object(vm.handle(args, 0))
         }
         register("java.nio.ByteBuffer.getInt()I") { vm, args in
             guard let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self),
-                  buffer.position + 4 <= buffer.data.count
+                  buffer.position + 4 <= buffer.limit
             else { return .int(0) }
-            var value: UInt32 = 0
-            for offset in 0..<4 {
-                value = (value << 8) | UInt32(buffer.data[buffer.position + offset])
-            }
+            let value = Int32(truncatingIfNeeded: buffer.integer(size: 4, at: buffer.position))
             buffer.position += 4
-            return .int(Int32(bitPattern: value))
+            return .int(value)
+        }
+        register("java.nio.ByteBuffer.getInt(I)I") { vm, args in
+            guard let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) else { return .int(0) }
+            return .int(Int32(truncatingIfNeeded: buffer.integer(size: 4, at: Int(vm.int(args, 1)))))
+        }
+        register("java.nio.ByteBuffer.getShort()S") { vm, args in
+            guard let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self),
+                  buffer.position + 2 <= buffer.limit
+            else { return .int(0) }
+            let value = Int16(truncatingIfNeeded: buffer.integer(size: 2, at: buffer.position))
+            buffer.position += 2
+            return .int(Int32(value))
+        }
+        register("java.nio.ByteBuffer.getShort(I)S") { vm, args in
+            guard let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) else { return .int(0) }
+            return .int(Int32(Int16(truncatingIfNeeded: buffer.integer(size: 2, at: Int(vm.int(args, 1))))))
         }
         register("java.nio.ByteBuffer.getLong()J") { vm, args in
             guard let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self),
-                  buffer.position + 8 <= buffer.data.count
+                  buffer.position + 8 <= buffer.limit
             else { return .long(0) }
-            var value: UInt64 = 0
-            for offset in 0..<8 {
-                value = (value << 8) | UInt64(buffer.data[buffer.position + offset])
-            }
+            let value = buffer.integer(size: 8, at: buffer.position)
             buffer.position += 8
-            return .long(Int64(bitPattern: value))
+            return .long(value)
         }
+        register("java.nio.ByteBuffer.getLong(I)J") { vm, args in
+            guard let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) else { return .long(0) }
+            return .long(buffer.integer(size: 8, at: Int(vm.int(args, 1))))
+        }
+        register("java.nio.ByteBuffer.getFloat()F") { vm, args in
+            guard let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) else { return .float(0) }
+            let bits = UInt32(truncatingIfNeeded: buffer.integer(size: 4, at: buffer.position))
+            buffer.position += 4
+            return .float(Float(bitPattern: bits))
+        }
+        register("java.nio.ByteBuffer.getDouble()D") { vm, args in
+            guard let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) else { return .double(0) }
+            let bits = UInt64(bitPattern: buffer.integer(size: 8, at: buffer.position))
+            buffer.position += 8
+            return .double(Double(bitPattern: bits))
+        }
+        register("java.nio.ByteBuffer.put(B)Ljava/nio/ByteBuffer;") { vm, args in
+            if let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) {
+                buffer.writeByte(UInt8(truncatingIfNeeded: vm.int(args, 1)), at: buffer.position)
+                buffer.position += 1
+            }
+            return .object(vm.handle(args, 0))
+        }
+        register("java.nio.ByteBuffer.put(IB)Ljava/nio/ByteBuffer;") { vm, args in
+            if let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) {
+                buffer.writeByte(UInt8(truncatingIfNeeded: vm.int(args, 2)), at: Int(vm.int(args, 1)))
+            }
+            return .object(vm.handle(args, 0))
+        }
+        register("java.nio.ByteBuffer.put([B)Ljava/nio/ByteBuffer;") { vm, args in
+            if let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) {
+                let source = self.readArray(vm, vm.handle(args, 1))
+                buffer.writeBytes(source, at: buffer.position)
+                buffer.position += source.count
+            }
+            return .object(vm.handle(args, 0))
+        }
+        register("java.nio.ByteBuffer.put([BII)Ljava/nio/ByteBuffer;") { vm, args in
+            if let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) {
+                let source = self.readArray(vm, vm.handle(args, 1))
+                let offset = Int(vm.int(args, 2))
+                let length = Int(vm.int(args, 3))
+                let slice = Array(source.dropFirst(offset).prefix(max(length, 0)))
+                buffer.writeBytes(slice, at: buffer.position)
+                buffer.position += slice.count
+            }
+            return .object(vm.handle(args, 0))
+        }
+        register("java.nio.ByteBuffer.putShort(S)Ljava/nio/ByteBuffer;") { vm, args in
+            if let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) {
+                buffer.writeInteger(Int64(Int16(truncatingIfNeeded: vm.int(args, 1))), size: 2, at: buffer.position)
+                buffer.position += 2
+            }
+            return .object(vm.handle(args, 0))
+        }
+        register("java.nio.ByteBuffer.putInt(I)Ljava/nio/ByteBuffer;") { vm, args in
+            if let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) {
+                buffer.writeInteger(Int64(vm.int(args, 1)), size: 4, at: buffer.position)
+                buffer.position += 4
+            }
+            return .object(vm.handle(args, 0))
+        }
+        register("java.nio.ByteBuffer.putInt(II)Ljava/nio/ByteBuffer;") { vm, args in
+            if let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) {
+                buffer.writeInteger(Int64(vm.int(args, 2)), size: 4, at: Int(vm.int(args, 1)))
+            }
+            return .object(vm.handle(args, 0))
+        }
+        register("java.nio.ByteBuffer.putLong(J)Ljava/nio/ByteBuffer;") { vm, args in
+            if let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) {
+                buffer.writeInteger(vm.long(args, 1), size: 8, at: buffer.position)
+                buffer.position += 8
+            }
+            return .object(vm.handle(args, 0))
+        }
+        register("java.nio.ByteBuffer.putLong(IJ)Ljava/nio/ByteBuffer;") { vm, args in
+            if let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) {
+                buffer.writeInteger(vm.long(args, 2), size: 8, at: Int(vm.int(args, 1)))
+            }
+            return .object(vm.handle(args, 0))
+        }
+        register("java.nio.ByteBuffer.putFloat(F)Ljava/nio/ByteBuffer;") { vm, args in
+            if let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) {
+                let bits = vm.float(args, 1).bitPattern
+                buffer.writeInteger(Int64(bits), size: 4, at: buffer.position)
+                buffer.position += 4
+            }
+            return .object(vm.handle(args, 0))
+        }
+        register("java.nio.ByteBuffer.putDouble(D)Ljava/nio/ByteBuffer;") { vm, args in
+            if let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) {
+                buffer.writeInteger(Int64(bitPattern: vm.double(args, 1).bitPattern), size: 8, at: buffer.position)
+                buffer.position += 8
+            }
+            return .object(vm.handle(args, 0))
+        }
+        register("java.nio.ByteBuffer.putChar(C)Ljava/nio/ByteBuffer;") { vm, args in
+            if let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) {
+                buffer.writeInteger(Int64(UInt16(truncatingIfNeeded: vm.int(args, 1))), size: 2, at: buffer.position)
+                buffer.position += 2
+            }
+            return .object(vm.handle(args, 0))
+        }
+        register("java.nio.ByteBuffer.hasRemaining()Z") { vm, args in
+            let remaining = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self)?.remaining ?? 0
+            return .int(remaining > 0 ? 1 : 0)
+        }
+        register("java.nio.ByteBuffer.capacity()I") { vm, args in
+            .int(Int32(vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self)?.capacity ?? 0))
+        }
+        for (name, returnType) in [("limit()I", nil), ("limit(I)Ljava/nio/ByteBuffer;", true), ("limit(I)Ljava/nio/Buffer;", true)] {
+            if returnType == nil {
+                register("java.nio.ByteBuffer.\(name)") { vm, args in
+                    .int(Int32(vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self)?.limit ?? 0))
+                }
+            } else {
+                register("java.nio.ByteBuffer.\(name)") { vm, args in
+                    vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self)?.limit = Int(vm.int(args, 1))
+                    return .object(vm.handle(args, 0))
+                }
+            }
+        }
+        for method in ["rewind", "clear", "flip"] {
+            register("java.nio.ByteBuffer.\(method)()Ljava/nio/ByteBuffer;") { vm, args in
+                if let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) {
+                    switch method {
+                    case "rewind": buffer.position = 0
+                    case "clear": buffer.position = 0; buffer.limitValue = nil
+                    default: buffer.limitValue = buffer.position; buffer.position = 0
+                    }
+                }
+                return .object(vm.handle(args, 0))
+            }
+        }
+        register("java.nio.ByteBuffer.slice()Ljava/nio/ByteBuffer;") { vm, args in
+            guard let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) else { return .object(0) }
+            let slice = NativeByteBuffer(buffer.readBytes(at: buffer.position, count: buffer.remaining))
+            slice.littleEndian = buffer.littleEndian
+            return .object(vm.allocateForeign("java.nio.ByteBuffer", slice))
+        }
+        register("java.nio.ByteBuffer.duplicate()Ljava/nio/ByteBuffer;") { vm, args in
+            guard let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) else { return .object(0) }
+            let copy = NativeByteBuffer(buffer.data)
+            copy.position = buffer.position
+            copy.limitValue = buffer.limitValue
+            copy.littleEndian = buffer.littleEndian
+            return .object(vm.allocateForeign("java.nio.ByteBuffer", copy))
+        }
+        register("java.nio.ByteBuffer.array()[B") { vm, args in
+            let data = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self)?.data ?? Data()
+            return .object(vm.byteArray(data))
+        }
+        register("java.nio.ByteBuffer.arrayOffset()I") { _, _ in .int(0) }
+        register("java.nio.ByteBuffer.hasArray()Z") { _, _ in .int(1) }
         register("java.nio.ByteBuffer.position()I") { vm, args in
             .int(Int32(vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self)?.position ?? 0))
         }
         register("java.nio.ByteBuffer.position(I)Ljava/nio/Buffer;") { vm, args in
             if let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) {
-                buffer.position = Int(vm.int(args, 1))
+                buffer.position = min(max(Int(vm.int(args, 1)), 0), buffer.limit)
+            }
+            return .object(vm.handle(args, 0))
+        }
+        register("java.nio.ByteBuffer.position(I)Ljava/nio/ByteBuffer;") { vm, args in
+            if let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) {
+                buffer.position = min(max(Int(vm.int(args, 1)), 0), buffer.limit)
             }
             return .object(vm.handle(args, 0))
         }
@@ -338,6 +647,25 @@ extension VirtualMachine {
                 .int(Int32(vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self)?.remaining ?? 0))
             }
         }
+    }
+
+    private func readArray(_ vm: VirtualMachine, _ handle: UInt32) -> [UInt8] {
+        guard case .array(let array)? = vm.object(at: handle) else { return [] }
+        return array.words.map { UInt8(truncatingIfNeeded: $0) }
+    }
+
+    private func writeArray(_ vm: VirtualMachine, handle: UInt32, at offset: Int, bytes: [UInt8]) {
+        guard case .array(let array)? = vm.object(at: handle) else { return }
+        for (index, byte) in bytes.enumerated() {
+            let position = offset + index
+            guard array.words.indices.contains(position) else { break }
+            array.words[position] = UInt32(byte)
+        }
+    }
+
+    private func lengthOfArray(_ vm: VirtualMachine, _ handle: UInt32) -> Int {
+        guard case .array(let array)? = vm.object(at: handle) else { return 0 }
+        return array.words.count
     }
 
     // MARK: - Unsigned arrays, long ranges and destructuring
@@ -405,7 +733,7 @@ extension VirtualMachine {
         register("kotlin.jvm.internal.PropertyReference1Impl.<init>(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V") { vm, args in
             let handle = vm.handle(args, 0)
             guard handle != 0 else { throw InterpreterError.nullReference("PropertyReference1Impl.<init>") }
-            vm.foreign[handle] = NSNull()
+            vm.foreign[handle] = NativePropertyRefName(vm.text(args, 2))
             return .void
         }
     }
@@ -545,8 +873,9 @@ extension VirtualMachine {
             let source = try vm.map(args, 0, "MapsKt.plus")
             let copy = NativeMap()
             copy.entries = source.entries
+            copy.keyHandles = source.keyHandles
             if let pair = vm.payload(at: vm.handle(args, 1), as: NativePair.self) {
-                copy.entries[vm.stringValue(of: pair.first)] = pair.second
+                vm.setMapEntry(copy, key: pair.first, value: pair.second)
             }
             return .object(vm.allocateForeign("java.util.LinkedHashMap", copy))
         }

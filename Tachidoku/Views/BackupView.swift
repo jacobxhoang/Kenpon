@@ -24,6 +24,7 @@ struct BackupView: View {
         @Bindable var store = store
 
         Form {
+            Group {
             Section {
                 Button {
                     showsNamePrompt = true
@@ -92,11 +93,14 @@ struct BackupView: View {
             } footer: {
                 Text("Choose what each automatic backup keeps. Manual exports always include everything.")
             }
+            }
+            .themedListRow()
         }
         .task {
             await store.refreshAutomaticBackups()
         }
         .onChange(of: store.settings) { store.save() }
+        .themedScreenBackground()
         .navigationTitle("Backups")
         .navigationBarTitleDisplayMode(.inline)
         .fileExporter(
@@ -183,7 +187,7 @@ struct BackupView: View {
         } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(backup.date.formatted(date: .abbreviated, time: .shortened))
+                    Text(DisplayFormat.dateTime(backup.date, settings: store.settings.aidoku))
                     Text(ByteCountFormatter.string(fromByteCount: backup.size, countStyle: .file))
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -229,7 +233,7 @@ struct BackupView: View {
         guard let last = store.lastBackup else {
             return "No backup has been made yet."
         }
-        return "Last backup \(last.formatted(date: .abbreviated, time: .shortened))."
+        return "Last backup \(DisplayFormat.dateTime(last, settings: store.settings.aidoku))."
     }
 
     private static let filenameDate: DateFormatter = {

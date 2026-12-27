@@ -478,6 +478,13 @@ final class YomuRuntimeSource: MangaSource {
         return URL(string: trimmedBase + path)
     }
 
+    func websiteURL() async -> URL? {
+        guard let base = info.baseUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !base.isEmpty else {
+            return nil
+        }
+        return URL(string: base)
+    }
+
     private func sourceCall<Result: Decodable>(
         _ method: String,
         _ params: [String: String] = [:],

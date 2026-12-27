@@ -31,6 +31,7 @@ struct RuntimeHomeView: View {
 
     var body: some View {
         List {
+            Group {
             Section {
                 if !ExtensionRuntime.shared.isBundled {
                     Text("The extension runtime is not in this build.")
@@ -161,7 +162,10 @@ struct RuntimeHomeView: View {
             } header: {
                 Text("What it still needs")
             }
+            }
+            .themedListRow()
         }
+        .themedScreenBackground()
         .navigationTitle("Extension runtime")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

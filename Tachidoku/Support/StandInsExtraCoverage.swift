@@ -21,6 +21,41 @@ final class NativeCoverageQuickJs {
     }
 }
 
+final class NativeCoverageAlgorithmParameters {
+    var spec: UInt32 = 0
+    init(algorithm: String) {
+        _ = algorithm
+    }
+}
+
+final class NativeCoveragePdfRenderer {
+    let document: CGPDFDocument?
+
+    init(path: String) {
+        document = CGPDFDocument(URL(fileURLWithPath: path) as CFURL)
+    }
+}
+
+final class NativeCoveragePdfPage {
+    let document: CGPDFDocument?
+    let index: Int
+    let width: Int
+    let height: Int
+
+    init(document: CGPDFDocument?, index: Int) {
+        self.document = document
+        self.index = index
+        if let page = document?.page(at: index + 1) {
+            let box = page.getBoxRect(.mediaBox)
+            width = Int(abs(box.width).rounded())
+            height = Int(abs(box.height).rounded())
+        } else {
+            width = 0
+            height = 0
+        }
+    }
+}
+
 final class NativeCoverageImageDecoder {
     let bitmap: UInt32
 
@@ -165,6 +200,49 @@ extension VirtualMachine {
             let result = evaluate(vm, args, 1)
             return .double(vm.doubleOf(vm.runtimeHandle(result)))
         }
+        register("\(quick).compile(Ljava/lang/String;Ljava/lang/String;)[B") { vm, args in
+            return .object(vm.byteArray(Data(vm.text(args, 1).utf8)))
+        }
+        register("\(quick).execute([B)Ljava/lang/Object;") { vm, args in
+            let script = vm.byteArrayData(vm.handle(args, 1))
+            let quick = vm.payload(at: vm.handle(args, 0), as: NativeCoverageQuickJs.self)
+            let value = quick?.context?.evaluateScript(String(decoding: script, as: UTF8.self))
+            return vm.coverageJSValue(value)
+        }
+        register("\(quick).execute([B[Ljava/lang/Object;)Ljava/lang/Object;") { vm, args in
+            let script = vm.byteArrayData(vm.handle(args, 1))
+            let quick = vm.payload(at: vm.handle(args, 0), as: NativeCoverageQuickJs.self)
+            let value = quick?.context?.evaluateScript(String(decoding: script, as: UTF8.self))
+            return vm.coverageJSValue(value)
+        }
+        register("\(quick).executeString([B[Ljava/lang/Object;)Ljava/lang/String;") { vm, args in
+            let script = vm.byteArrayData(vm.handle(args, 1))
+            let quick = vm.payload(at: vm.handle(args, 0), as: NativeCoverageQuickJs.self)
+            let value = quick?.context?.evaluateScript(String(decoding: script, as: UTF8.self))
+            let result = vm.coverageJSValue(value)
+            return .object(vm.stringHandle(vm.stringValue(of: vm.runtimeHandle(result))))
+        }
+        register("\(quick).executeInteger([B[Ljava/lang/Object;)Ljava/lang/Integer;") { vm, args in
+            let script = vm.byteArrayData(vm.handle(args, 1))
+            let quick = vm.payload(at: vm.handle(args, 0), as: NativeCoverageQuickJs.self)
+            let value = quick?.context?.evaluateScript(String(decoding: script, as: UTF8.self))
+            let result = vm.coverageJSValue(value)
+            return .object(vm.boxedInt(vm.intOf(vm.runtimeHandle(result))))
+        }
+        register("\(quick).executeBoolean([B[Ljava/lang/Object;)Z") { vm, args in
+            let script = vm.byteArrayData(vm.handle(args, 1))
+            let quick = vm.payload(at: vm.handle(args, 0), as: NativeCoverageQuickJs.self)
+            let value = quick?.context?.evaluateScript(String(decoding: script, as: UTF8.self))
+            let result = vm.coverageJSValue(value)
+            return .int(vm.boolOf(vm.runtimeHandle(result)) ? 1 : 0)
+        }
+        register("\(quick).executeDouble([B[Ljava/lang/Object;)D") { vm, args in
+            let script = vm.byteArrayData(vm.handle(args, 1))
+            let quick = vm.payload(at: vm.handle(args, 0), as: NativeCoverageQuickJs.self)
+            let value = quick?.context?.evaluateScript(String(decoding: script, as: UTF8.self))
+            let result = vm.coverageJSValue(value)
+            return .double(vm.doubleOf(vm.runtimeHandle(result)))
+        }
         for (name, descriptor) in [
             ("setMaxStackSize", "(I)V"),
             ("setMemoryLimit", "(J)V"),
@@ -217,6 +295,12 @@ extension VirtualMachine {
             }
         }
         for (owner, className) in [("java.util.EnumMap", "java.util.EnumMap"), ("java.util.IdentityHashMap", "java.util.IdentityHashMap")] {
+            register("\(owner).<init>()V") { vm, args in
+                guard vm.handle(args, 0) != 0 else { throw InterpreterError.nullReference("\(owner).<init>") }
+                vm.foreign[vm.handle(args, 0)] = NativeMap()
+                _ = className
+                return .void
+            }
             register("\(owner).<init>(Ljava/lang/Class;)V") { vm, args in
                 guard vm.handle(args, 0) != 0 else { throw InterpreterError.nullReference("\(owner).<init>") }
                 vm.foreign[vm.handle(args, 0)] = NativeMap()
@@ -321,10 +405,20 @@ extension VirtualMachine {
             .object(vm.allocateForeign("java.security.KeyFactory", vm.text(args, 0)))
         }
         register("java.security.AlgorithmParameters.getInstance(Ljava/lang/String;)Ljava/security/AlgorithmParameters;") { vm, args in
-            .object(vm.allocateForeign("java.security.AlgorithmParameters", vm.text(args, 0)))
+            .object(vm.allocateForeign("java.security.AlgorithmParameters", NativeCoverageAlgorithmParameters(algorithm: vm.text(args, 0))))
         }
         register("java.security.AlgorithmParameters.getInstance(Ljava/lang/String;Ljava/lang/String;)Ljava/security/AlgorithmParameters;") { vm, args in
-            .object(vm.allocateForeign("java.security.AlgorithmParameters", vm.text(args, 0)))
+            .object(vm.allocateForeign("java.security.AlgorithmParameters", NativeCoverageAlgorithmParameters(algorithm: vm.text(args, 0))))
+        }
+        register("java.security.AlgorithmParameters.init(Ljava/security/spec/AlgorithmParameterSpec;)V") { vm, args in
+            vm.payload(at: vm.handle(args, 0), as: NativeCoverageAlgorithmParameters.self)?.spec = vm.handle(args, 1)
+            return .void
+        }
+        register("java.security.AlgorithmParameters.getParameterSpec(Ljava/lang/Class;)Ljava/security/spec/AlgorithmParameterSpec;") { vm, args in
+            guard let spec = vm.payload(at: vm.handle(args, 0), as: NativeCoverageAlgorithmParameters.self)?.spec, spec != 0 else {
+                return .object(0)
+            }
+            return .object(spec)
         }
         register("java.security.cert.CertificateFactory.getInstance(Ljava/lang/String;)Ljava/security/cert/CertificateFactory;") { vm, args in
             .object(vm.allocateForeign("java.security.cert.CertificateFactory", vm.text(args, 0)))
@@ -674,6 +768,10 @@ extension VirtualMachine {
         register("\(serializers).PrimitiveSerialDescriptor(Ljava/lang/String;Lkotlinx/serialization/descriptors/PrimitiveKind;)Lkotlinx/serialization/descriptors/SerialDescriptor;") { vm, args in
             let descriptor = NativeSerialDescriptor(name: vm.text(args, 0))
             descriptor.kind = 3
+            if case .instance(let instance)? = vm.object(at: vm.handle(args, 1)),
+               let marker = instance.className.split(separator: "$").last {
+                descriptor.primitiveKind = String(marker)
+            }
             return .object(vm.allocateForeign("kotlinx.serialization.descriptors.SerialDescriptor", descriptor))
         }
         register("kotlinx.serialization.json.JvmStreamsKt.decodeFromStream(Lkotlinx/serialization/json/Json;Lkotlinx/serialization/DeserializationStrategy;Ljava/io/InputStream;)Ljava/lang/Object;") { vm, args in
@@ -758,10 +856,44 @@ extension VirtualMachine {
             let day = vm.int(args, 1)
             return .object(vm.allocateForeign("java.time.MonthDay", NativeBox(UInt32(bitPattern: (month << 16) | day))))
         }
+        register("java.time.MonthDay.atYear(I)Ljava/time/LocalDate;") { vm, args in
+            let bits = vm.payload(at: vm.handle(args, 0), as: NativeBox.self)?.bits ?? 0
+            let month = Int(Int32(bitPattern: bits) >> 16)
+            let day = Int(Int32(bitPattern: bits) & 0xFFFF)
+            var fields = TimeFields()
+            fields.year = Int(vm.int(args, 1))
+            fields.month = month
+            fields.day = day
+            return .object(vm.temporalHandle(.date, fields))
+        }
+        register("java.time.MonthDay.getMonthValue()I") { vm, args in
+            let bits = vm.payload(at: vm.handle(args, 0), as: NativeBox.self)?.bits ?? 0
+            return .int(Int32(Int16(bitPattern: UInt16(truncatingIfNeeded: bits >> 16))))
+        }
+        register("java.time.MonthDay.getDayOfMonth()I") { vm, args in
+            let bits = vm.payload(at: vm.handle(args, 0), as: NativeBox.self)?.bits ?? 0
+            return .int(Int32(Int16(bitPattern: UInt16(truncatingIfNeeded: bits))))
+        }
         register("java.time.YearMonth.of(II)Ljava/time/YearMonth;") { vm, args in
             let year = vm.int(args, 0)
             let month = vm.int(args, 1)
             return .object(vm.allocateForeign("java.time.YearMonth", NativeBox(UInt32(bitPattern: (year << 8) | month))))
+        }
+        register("java.time.YearMonth.getYear()I") { vm, args in
+            let bits = vm.payload(at: vm.handle(args, 0), as: NativeBox.self)?.bits ?? 0
+            return .int(Int32(bitPattern: bits) >> 8)
+        }
+        register("java.time.YearMonth.getMonthValue()I") { vm, args in
+            let bits = vm.payload(at: vm.handle(args, 0), as: NativeBox.self)?.bits ?? 0
+            return .int(Int32(Int16(bitPattern: UInt16(truncatingIfNeeded: bits))))
+        }
+        register("java.time.YearMonth.atDay(I)Ljava/time/LocalDate;") { vm, args in
+            let bits = vm.payload(at: vm.handle(args, 0), as: NativeBox.self)?.bits ?? 0
+            var fields = TimeFields()
+            fields.year = Int(Int32(bitPattern: bits) >> 8)
+            fields.month = Int(Int16(bitPattern: UInt16(truncatingIfNeeded: bits)))
+            fields.day = Int(vm.int(args, 1))
+            return .object(vm.temporalHandle(.date, fields))
         }
         register("java.time.temporal.ChronoUnit.valueOf(Ljava/lang/String;)Ljava/time/temporal/ChronoUnit;") { vm, args in
             let names = ["NANOS", "MICROS", "MILLIS", "SECONDS", "MINUTES", "HOURS", "HALF_DAYS", "DAYS", "WEEKS", "MONTHS", "YEARS", "DECADES", "CENTURIES", "MILLENNIA"]
@@ -785,9 +917,62 @@ extension VirtualMachine {
         }
         register("android.graphics.pdf.PdfRenderer.<init>(Landroid/os/ParcelFileDescriptor;)V") { vm, args in
             guard vm.handle(args, 0) != 0 else { throw InterpreterError.nullReference("PdfRenderer.<init>") }
-            vm.foreign[vm.handle(args, 0)] = NSNull()
+            let path = vm.payload(at: vm.handle(args, 1), as: String.self) ?? ""
+            vm.foreign[vm.handle(args, 0)] = NativeCoveragePdfRenderer(path: path)
             return .void
         }
+        register("android.graphics.pdf.PdfRenderer.getPageCount()I") { vm, args in
+            .int(Int32(vm.payload(at: vm.handle(args, 0), as: NativeCoveragePdfRenderer.self)?.document?.numberOfPages ?? 0))
+        }
+        register("android.graphics.pdf.PdfRenderer.openPage(I)Landroid/graphics/pdf/PdfRenderer$Page;") { vm, args in
+            let renderer = vm.payload(at: vm.handle(args, 0), as: NativeCoveragePdfRenderer.self)
+            let page = vm.allocateForeign(
+                "android.graphics.pdf.PdfRenderer$Page",
+                NativeCoveragePdfPage(document: renderer?.document, index: Int(vm.int(args, 1)))
+            )
+            return .object(page)
+        }
+        register("android.graphics.pdf.PdfRenderer.close()V") { _, _ in .void }
+        register("android.graphics.pdf.PdfRenderer$Page.getWidth()I") { vm, args in
+            .int(Int32(vm.payload(at: vm.handle(args, 0), as: NativeCoveragePdfPage.self)?.width ?? 0))
+        }
+        register("android.graphics.pdf.PdfRenderer$Page.getHeight()I") { vm, args in
+            .int(Int32(vm.payload(at: vm.handle(args, 0), as: NativeCoveragePdfPage.self)?.height ?? 0))
+        }
+        register("android.graphics.pdf.PdfRenderer$Page.getIndex()I") { vm, args in
+            .int(Int32(vm.payload(at: vm.handle(args, 0), as: NativeCoveragePdfPage.self)?.index ?? 0))
+        }
+        register("android.graphics.pdf.PdfRenderer$Page.render(Landroid/graphics/Bitmap;Landroid/graphics/Rect;Landroid/graphics/Matrix;I)V") { vm, args in
+            let page = vm.payload(at: vm.handle(args, 0), as: NativeCoveragePdfPage.self)
+            let bitmap = vm.handle(args, 1)
+            if let page, let document = page.document, let cgPage = document.page(at: page.index + 1),
+               let bitmapPayload = vm.payload(at: bitmap, as: NativeCoverageBitmap.self),
+               bitmapPayload.width > 0, bitmapPayload.height > 0 {
+                let w = Int(bitmapPayload.width)
+                let h = Int(bitmapPayload.height)
+                if let context = CGContext(
+                    data: nil,
+                    width: w,
+                    height: h,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) {
+                    context.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+                    context.fill(CGRect(x: 0, y: 0, width: w, height: h))
+                    let box = cgPage.getBoxRect(.mediaBox)
+                    if box.width > 0, box.height > 0 {
+                        context.scaleBy(x: CGFloat(w) / box.width, y: CGFloat(h) / box.height)
+                        context.drawPDFPage(cgPage)
+                    }
+                    bitmapPayload.cgImage = context.makeImage()
+                }
+            }
+            return .void
+        }
+        register("android.graphics.Bitmap.eraseColor(I)V") { _, _ in .void }
+        register("android.graphics.pdf.PdfRenderer$Page.close()V") { _, _ in .void }
         register("android.media.ImageReader.newInstance(IIII)Landroid/media/ImageReader;") { vm, args in
             .object(vm.allocateForeign("android.media.ImageReader", NSNull()))
         }
@@ -1461,13 +1646,24 @@ extension VirtualMachine {
         }
         register("kotlin.coroutines.jvm.internal.DebugProbesKt.probeCoroutineResumed(Lkotlin/coroutines/Continuation;)V") { _, _ in .void }
         register("kotlin.jvm.JvmClassMappingKt.getKotlinClass(Ljava/lang/Class;)Lkotlin/reflect/KClass;") { vm, args in
-            .object(vm.allocateForeign("kotlin.reflect.KClass", NSNull()))
+            let className = vm.className(ofClassHandle: vm.handle(args, 0))
+            return .object(vm.allocateForeign("kotlin.reflect.KClass", NativeKClass(name: className)))
+        }
+        register("kotlin.reflect.KClass.getSimpleName()Ljava/lang/String;") { vm, args in
+            let name: String
+            if let kclass = vm.payload(at: vm.handle(args, 0), as: NativeKClass.self) {
+                name = kclass.name
+            } else {
+                name = vm.className(ofClassHandle: vm.handle(args, 0))
+            }
+            let simple = name.split(separator: ".").last.map(String.init) ?? name
+            return .object(vm.stringHandle(simple))
         }
         register("kotlin.jvm.internal.InlineMarker.finallyStart(I)V") { _, _ in .void }
         register("kotlin.jvm.internal.InlineMarker.finallyEnd(I)V") { _, _ in .void }
         register("kotlin.jvm.internal.MutablePropertyReference0Impl.<init>(Ljava/lang/Object;Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V") { vm, args in
             guard vm.handle(args, 0) != 0 else { throw InterpreterError.nullReference("MutablePropertyReference0Impl.<init>") }
-            vm.foreign[vm.handle(args, 0)] = NSNull()
+            vm.foreign[vm.handle(args, 0)] = NativePropertyRefName(vm.text(args, 3))
             if let index = vm.fieldReferenceIndex(owner: "kotlin.jvm.internal.MutablePropertyReference0Impl", name: "receiver") {
                 try? vm.setField(index, on: vm.handle(args, 0), to: vm.handle(args, 1))
             }

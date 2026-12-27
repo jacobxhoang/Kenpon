@@ -262,6 +262,11 @@ final class FallbackSource: MangaSource {
         fallback.webURL(for: manga) ?? primary.webURL(for: manga)
     }
 
+    func websiteURL() async -> URL? {
+        if let url = await fallback.websiteURL() { return url }
+        return await primary.websiteURL()
+    }
+
     /// Runs the first way; if it throws or finds nothing, the second. When
     /// both fail the first one's error is the one reported: it says what the
     /// extension expected and did not find.

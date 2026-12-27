@@ -11,7 +11,7 @@ import Foundation
 import WebKit
 
 /// One cookie, as a site handed it over.
-struct StoredCookie {
+struct StoredCookie: Codable {
     var name: String
     var value: String
     var domain: String
@@ -24,6 +24,28 @@ struct StoredCookie {
         guard let expiresAt else { return false }
         return expiresAt < Date().timeIntervalSince1970
     }
+
+    var httpCookie: HTTPCookie? {
+        var properties: [HTTPCookiePropertyKey: Any] = [
+            .name: name,
+            .value: value,
+            .domain: domain.isEmpty ? "" : domain,
+            .path: path.isEmpty ? "/" : path,
+        ]
+        if let expiresAt { properties[.expires] = Date(timeIntervalSince1970: expiresAt) }
+        if secure { properties[.secure] = "TRUE" }
+        if httpOnly { properties[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
+        return HTTPCookie(properties: properties)
+    }
+}
+
+/// What a browser view took from a request made with the credentials it earned:
+/// status, response headers and the body as it came back.
+struct WebChallengeFetched {
+    var code: Int
+    var headers: [(String, String)]
+    var body: Data
+    var url: String
 }
 
 /// What a browser view hands back once a page has loaded, scripts and all.
@@ -74,13 +96,47 @@ final class WebCookieStore {
 
     private let lock = NSLock()
     private var cookies: [StoredCookie] = []
+    private var lastWebSync = Date.distantPast
+    private let fileURL: URL
 
-    private init() {}
+    private init() {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let directory = base
+            .appendingPathComponent("Tachidoku", isDirectory: true)
+            .appendingPathComponent("Cookies", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        fileURL = directory.appendingPathComponent("web.json")
+        if let data = try? Data(contentsOf: fileURL),
+           let saved = try? JSONDecoder().decode([StoredCookie].self, from: data) {
+            cookies = saved.filter { !$0.isExpired }
+        }
+    }
+
+    private func saveLocked() {
+        guard let data = try? JSONEncoder().encode(cookies) else { return }
+        try? data.write(to: fileURL, options: .atomic)
+    }
 
     func clear() {
         lock.lock()
-        defer { lock.unlock() }
         cookies.removeAll()
+        saveLocked()
+        lock.unlock()
+    }
+
+    /// Drops a site's old browser-check cookie, so a fresh check can issue a working one.
+    func removeClearance(for url: URL) {
+        guard let host = url.host?.lowercased() else { return }
+        lock.lock()
+        cookies.removeAll { cookie in
+            guard cookie.name == "cf_clearance" || cookie.name.hasSuffix("anubis-auth") else { return false }
+            let domain = cookie.domain.lowercased()
+            let bare = domain.hasPrefix(".") ? String(domain.dropFirst()) : domain
+            return bare.isEmpty || host == bare || host.hasSuffix("." + bare)
+        }
+        saveLocked()
+        lock.unlock()
     }
 
     func store(_ cookie: StoredCookie) {
@@ -94,6 +150,7 @@ final class WebCookieStore {
         } else {
             cookies.append(cookie)
         }
+        saveLocked()
     }
 
     func cookies(for url: URL) -> [StoredCookie] {
@@ -117,7 +174,61 @@ final class WebCookieStore {
     func header(for url: URL) -> String? {
         let matching = cookies(for: url)
         guard !matching.isEmpty else { return nil }
-        return matching.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+        // One cookie per name: a clearance reissued with another domain form must not
+        // go out twice (`cf_clearance=NEW; cf_clearance=OLD` reads as neither).
+        var chosen: [String: StoredCookie] = [:]
+        for cookie in matching {
+            if let existing = chosen[cookie.name] {
+                let betterPath = cookie.path.count > existing.path.count
+                let samePath = cookie.path.count == existing.path.count
+                if betterPath || (samePath && cookie.domain.count >= existing.domain.count) {
+                    chosen[cookie.name] = cookie
+                }
+            } else {
+                chosen[cookie.name] = cookie
+            }
+        }
+        return chosen.values.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+    }
+
+    /// Pulls the cookies WebKit holds — a check passed in a prompt, a sign-in made in the
+    /// app's browser — into the store extension requests read.
+    func importFromWebKit() async {
+        let all: [HTTPCookie] = await withCheckedContinuation { continuation in
+            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+                continuation.resume(returning: cookies)
+            }
+        }
+        for cookie in all {
+            store(Self.stored(cookie))
+        }
+    }
+
+    /// The same pull, for a call already on a worker thread that must not wait a frame.
+    func syncFromWebKitIfNeeded(maxAge: TimeInterval = 2) {
+        guard !Thread.isMainThread else { return }
+        lock.lock()
+        if Date().timeIntervalSince(lastWebSync) < maxAge {
+            lock.unlock()
+            return
+        }
+        lastWebSync = Date()
+        lock.unlock()
+
+        var found: [HTTPCookie] = []
+        let semaphore = DispatchSemaphore(value: 0)
+        // WebKit expects to be asked from the main thread; this method runs on a call's
+        // worker thread, so hand the read over and wait for its answer.
+        DispatchQueue.main.async {
+            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+                found = cookies
+                semaphore.signal()
+            }
+        }
+        guard semaphore.wait(timeout: .now() + 2) == .success else { return }
+        for cookie in found {
+            store(Self.stored(cookie))
+        }
     }
 
     /// Keeps the cookies a response set, as the URL loading system read them.

@@ -28,6 +28,7 @@ struct SourceFilterSheet: View {
                     Text("The filters \(sourceName) offers. They are sent back with the search, the way Mihon sends them.")
                 }
             }
+            .themedScreenBackground()
             .navigationTitle("Filters")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -59,6 +60,7 @@ private struct FilterEditor: View {
     var body: some View {
         ForEach(filters.indices, id: \.self) { index in
             FilterRow(filter: $filters[index])
+                .themedListRow()
         }
     }
 }

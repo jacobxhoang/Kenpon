@@ -29,6 +29,7 @@ struct HistoryView: View {
                 list
             }
         }
+        .themedScreenBackground()
         .navigationTitle("History")
         .navigationBarTitleDisplayMode(showsLargeTitle ? .large : .inline)
         .searchable(text: $query, prompt: "Search history")
@@ -127,6 +128,7 @@ struct HistoryView: View {
                         .foregroundStyle(.primary)
                         .textCase(nil)
                 }
+                .themedListRow()
             }
         }
         .listStyle(.insetGrouped)
@@ -197,15 +199,12 @@ struct HistoryView: View {
         if !isAnime, entry.total > 0 {
             pieces.append("Page \(entry.page + 1) of \(entry.total)")
         }
-        pieces.append(entry.date.formatted(date: .omitted, time: .shortened))
+        pieces.append(DisplayFormat.time(entry.date, settings: store.settings.aidoku))
         return pieces.joined(separator: " · ")
     }
 
     private func dayTitle(_ day: Date) -> String {
-        let calendar = Calendar.current
-        if calendar.isDateInToday(day) { return "Today" }
-        if calendar.isDateInYesterday(day) { return "Yesterday" }
-        return day.formatted(date: .abbreviated, time: .omitted)
+        DisplayFormat.dayTitle(day, settings: store.settings.aidoku)
     }
 
     /// The history entries the search leaves, grouped by the day they were read, newest first.

@@ -10,6 +10,14 @@ import UIKit
 struct ReaderSpread: Identifiable {
     let id: String
     let pages: [PageRef]
+    /// When a wide page is split in two, whether this is its left (0) or right (1) half.
+    var splitHalf: Int? = nil
+
+    init(id: String, pages: [PageRef], splitHalf: Int? = nil) {
+        self.id = id
+        self.pages = pages
+        self.splitHalf = splitHalf
+    }
 }
 
 /// One chapter in the webtoon scroll: the chapter and its pages, so the chapter after it
@@ -42,8 +50,22 @@ struct ReaderView: View {
     @State var doublePage = false
     /// In webtoon mode, carry on into the next chapter's pages below this one.
     @State var webtoonNextChapter = true
-    /// Where taps in the paged reader go: edges for pages, reversed, or edges only.
-    @State var tapLayout: ReaderTapLayout = .edgesAndCenter
+    /// Whether the tap zone diagram is shown for a moment when a chapter opens.
+    @State var showsTapZoneHint = false
+    /// Whether the reading mode name is shown for a moment when the reader first opens.
+    @State var showsReadingModeHint = false
+    @State var hasShownReadingModeHint = false
+    /// Scroll distance gathered toward hiding the controls in the long strip.
+    @State var webtoonScrollHideDistance: CGFloat = 0
+    /// Which half of a split wide page the pager is on.
+    @State var currentSplitHalf = 0
+    /// A brief black flash over the page for e-ink displays.
+    @State var showsEInkFlash = false
+    @State var eInkFlashGeneration = 0
+    /// The webtoon page zoomed in by a double tap, if any.
+    @State var zoomedWebtoonPageID: String?
+    @State var lastWebtoonTapDate = Date.distantPast
+    @State var pendingWebtoonTapTask: Task<Void, Never>?
     /// The chapters shown in the webtoon scroll: the one being read first, then any next
     /// chapter's pages added below it.
     @State var webtoonFeed: [WebtoonSection] = []
@@ -54,8 +76,17 @@ struct ReaderView: View {
     @State var failedNextChapterID: String?
     @State var showChrome = true
     @State var isLoading = true
+    /// The chapter being left while the next one loads after a swipe past the last page,
+    /// shown on the chapter transition screen in paged modes.
+    @State var chapterTransitionFrom: Chapter?
     @State var errorMessage: String?
     @State var preload: Task<Void, Never>?
+    /// Loads the next chapter's page list and first images while near this chapter's end.
+    @State var nextChapterPreload: Task<Void, Never>?
+    @State var preloadedNextChapterID: String?
+    /// Loads the previous chapter's page list and last images while near this chapter's start.
+    @State var previousChapterPreload: Task<Void, Never>?
+    @State var preloadedPreviousChapterID: String?
     /// The follow-up chapters ask made after a cached list was shown, cancelled with the reader.
     @State var chapterRefreshTask: Task<Void, Never>?
     /// Works out the page widths just ahead of the reader, a window at a time.
@@ -76,6 +107,13 @@ struct ReaderView: View {
 
     /// Width over height of a page's image, once it has loaded.
     @State var aspect: [String: CGFloat] = [:]
+    /// Whether the swipe in progress began on a chapter transition page, so only a swipe
+    /// carried past that page changes chapter.
+    @State var swipeTracking = false
+    @State var swipeBeganOnTransition = false
+    @State var swipeBeganOnPreviousTransition = false
+    /// Opening a chapter to read it from its last page (going back to the previous chapter).
+    @State var pendingOpenAtEnd = false
     @State var autoBackgroundIsLight = false
     @State var isZoomed = false
     @State var viewSize: CGSize = .zero
@@ -117,10 +155,70 @@ struct ReaderView: View {
         "\(currentPageID ?? "")|\(store.settings.readerBackground.rawValue)"
     }
 
+    static let chapterTransitionID = "reader.chapter-transition"
+    static let previousChapterTransitionID = "reader.chapter-transition.previous"
+
     /// The last spread of the chapter is on screen.
     var isAtEnd: Bool {
-        guard !pages.isEmpty else { return false }
+        guard !pages.isEmpty, !isOnTransitionPage else { return false }
+        if mode == .pagedRTL { return currentSpreadIndex == 0 }
         return currentSpreadIndex == spreads.count - 1
+    }
+
+    /// The first spread of the chapter is on screen.
+    var isAtStart: Bool {
+        guard !pages.isEmpty, !isOnTransitionPage else { return false }
+        if mode == .pagedRTL { return currentSpread?.id == spreads.last?.id }
+        return currentSpread?.id == spreads.first?.id
+    }
+
+    /// The transition page after the last page of a chapter with a next one, in the paged reader.
+    var hasChapterTransitionPage: Bool {
+        mode.isPaged && nextChapter != nil && !pages.isEmpty && store.settings.aidoku.alwaysShowsChapterTransition
+    }
+
+    /// The transition page before the first page of a chapter with a previous one.
+    var hasPreviousChapterTransitionPage: Bool {
+        mode.isPaged && previousChapter != nil && !pages.isEmpty && store.settings.aidoku.alwaysShowsChapterTransition
+    }
+
+    var isOnTransitionPage: Bool {
+        currentPageID == Self.chapterTransitionID || currentPageID == Self.previousChapterTransitionID
+    }
+
+    var isOnPreviousTransitionPage: Bool {
+        currentPageID == Self.previousChapterTransitionID
+    }
+
+    /// Everything the pager shows: a transition page from the previous chapter, the
+    /// chapter's spreads, then the transition page to the next chapter. In right-to-left
+    /// reading the array is the reverse way round, since the scroll runs the other way.
+    var pagedSpreads: [ReaderSpread] {
+        var list = spreads
+        if hasChapterTransitionPage {
+            let transition = ReaderSpread(id: Self.chapterTransitionID, pages: [])
+            if mode == .pagedRTL {
+                list.insert(transition, at: 0)
+            } else {
+                list.append(transition)
+            }
+        }
+        if hasPreviousChapterTransitionPage {
+            let transition = ReaderSpread(id: Self.previousChapterTransitionID, pages: [])
+            if mode == .pagedRTL {
+                list.append(transition)
+            } else {
+                list.insert(transition, at: 0)
+            }
+        }
+        return list
+    }
+
+    var currentPagedSpread: ReaderSpread? {
+        if isOnTransitionPage {
+            return pagedSpreads.first { $0.id == currentPageID }
+        }
+        return currentSpread
     }
 
     var body: some View {
@@ -138,11 +236,42 @@ struct ReaderView: View {
                     .accessibilityHidden(true)
             }
 
+            if showsEInkFlash {
+                Color.black
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+
+            if showsTapZoneHint && !isLoading && activeTapZone != .disabled {
+                TapZoneDiagram(zone: activeTapZone, framed: false, opacity: 0.45, borderColor: .white)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+            }
+
+            if showsReadingModeHint && !isLoading {
+                Text(mode.settingsTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 11)
+                    .glassEffect(.regular, in: .capsule)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+            }
+
             if isLoading {
-                ProgressView()
-                    .controlSize(.large)
-                    .frame(width: 64, height: 64)
-                    .glassEffect(.regular, in: .circle)
+                if let previous = chapterTransitionFrom, mode.isPaged {
+                    chapterTransition(from: previous, to: chapter)
+                } else {
+                    ProgressView()
+                        .controlSize(.large)
+                        .frame(width: 64, height: 64)
+                        .glassEffect(.regular, in: .circle)
+                }
             }
 
             if let errorMessage {
@@ -202,7 +331,8 @@ struct ReaderView: View {
                 .transition(.opacity)
             }
         }
-        .statusBarHidden(!showChrome)
+        .statusBarHidden(store.settings.aidoku.isReaderFullscreen || !showChrome)
+        .persistentSystemOverlays(store.settings.aidoku.isReaderFullscreen ? .hidden : .automatic)
         .background(
             GeometryReader { geometry in
                 Color.clear
@@ -215,13 +345,35 @@ struct ReaderView: View {
         .task(id: chapter.id) {
             // The chapter being left is added to the reading statistics before the next one loads.
             recordReadingTime()
+            let firstOpen = !hasShownReadingModeHint
             await load()
+            if !Task.isCancelled, !isLoading, errorMessage == nil, firstOpen {
+                // Both hints belong to opening the reader, not to every chapter change.
+                hasShownReadingModeHint = true
+                flashTapZoneHint()
+                flashReadingModeHint()
+            }
         }
         .task(id: autoBackgroundKey) {
-            guard store.settings.readerBackground == .auto else { return }
-            let list = mode.isWebtoonLike ? webtoonSections.flatMap(\.pages) : pages
-            guard let page = list.first(where: { $0.id == currentPageID }) ?? list.first else { return }
-            let image = await ImageStore.shared.pageImage(for: page, manga: manga, chapter: chapter)
+            guard store.settings.readerBackground == .auto, !isOnTransitionPage else { return }
+            let page: PageRef?
+            let pageChapter: Chapter
+            if mode.isWebtoonLike {
+                if let section = webtoonSections.first(where: { section in
+                    section.pages.contains { $0.id == currentPageID }
+                }) {
+                    page = section.pages.first(where: { $0.id == currentPageID }) ?? section.pages.first
+                    pageChapter = section.chapter
+                } else {
+                    page = webtoonSections.first?.pages.first
+                    pageChapter = chapter
+                }
+            } else {
+                page = pages.first(where: { $0.id == currentPageID }) ?? pages.first
+                pageChapter = chapter
+            }
+            guard let page else { return }
+            let image = await ImageStore.shared.pageImage(for: page, manga: manga, chapter: pageChapter)
             guard !Task.isCancelled else { return }
             autoBackgroundIsLight = ImageStore.isLight(image)
         }
@@ -242,12 +394,23 @@ struct ReaderView: View {
             if !newMode.isWebtoonLike { stopAutoScroll() }
             normalizePosition()
             if newMode.isWebtoonLike { aspectsTask?.cancel() }
+            if !newMode.isPaged {
+                nextChapterPreload?.cancel()
+                nextChapterPreload = nil
+                preloadedNextChapterID = nil
+                previousChapterPreload?.cancel()
+                previousChapterPreload = nil
+                preloadedPreviousChapterID = nil
+            }
             resetWebtoonFeed()
             preloadUpcoming()
             ensureAspects()
             saveProgress()
             if newMode.isWebtoonLike {
                 requestNextWebtoonIfNearEnd()
+            } else {
+                preloadNextChapterIfNearEnd()
+                preloadPreviousChapterIfNearStart()
             }
         }
         .onChange(of: webtoonNextChapter) { _, isOn in
@@ -256,10 +419,6 @@ struct ReaderView: View {
             } else {
                 resetWebtoonFeed()
             }
-        }
-        .onChange(of: tapLayout) { _, _ in
-            // Choosing a tap layout makes it the reader's default straight away.
-            rememberMode()
         }
         .onChange(of: doublePage) { _, isOn in
             normalizePosition()
@@ -284,9 +443,12 @@ struct ReaderView: View {
             UIApplication.shared.isIdleTimerDisabled = false
             TachidokuAppDelegate.orientationLock = .all
             preload?.cancel()
+            nextChapterPreload?.cancel()
+            previousChapterPreload?.cancel()
             chapterRefreshTask?.cancel()
             aspectsTask?.cancel()
             autoScrollTask?.cancel()
+            pendingWebtoonTapTask?.cancel()
             saveProgress()
             rememberMode()
             store.flush()
@@ -327,7 +489,9 @@ struct ReaderView: View {
                                 chapter: section.chapter,
                                 page: page,
                                 ink: ink,
-                                liveTextEnabled: liveTextEnabled
+                                liveTextEnabled: liveTextEnabled,
+                                options: webtoonViewOptions,
+                                isZoomed: zoomedWebtoonPageID == page.id
                             ) {
                                 toggleChrome()
                             }
@@ -342,10 +506,16 @@ struct ReaderView: View {
                     chapterEnd
                         .padding(.vertical, Space.section)
                 }
+                .padding(.horizontal, webtoonSidePaddingPoints)
                 .scrollTargetLayout()
             }
             .scrollPosition(id: $currentPageID, anchor: .top)
             .scrollIndicators(.hidden)
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentOffset.y
+            } action: { oldY, newY in
+                handleWebtoonScroll(from: oldY, to: newY)
+            }
             // The pages on screen say where the scroll is, even before it settles, so
             // what comes next is asked for while the finger is still moving.
             .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.05) { ids in
@@ -353,31 +523,19 @@ struct ReaderView: View {
                     webtoonVisiblePagesChanged(ids)
                 }
             }
+            .simultaneousGesture(
+                SpatialTapGesture()
+                    .onEnded { value in
+                        handleTap(value.location, in: viewSize)
+                    }
+            )
 
         case .vertical:
             ScrollViewReader { proxy in
                 ScrollView(.vertical) {
                     LazyVStack(spacing: 0) {
-                        ForEach(spreads) { spread in
-                            PagedSpreadView(
-                                manga: manga,
-                                chapter: chapter,
-                                pages: spread.pages,
-                                reversed: false,
-                                background: readerBackground,
-                                ink: ink,
-                                liveTextEnabled: liveTextEnabled,
-                                onTap: { fraction in handleTap(fraction) },
-                                onZoom: { zoomed in isZoomed = zoomed },
-                                onAspect: { id, ratio in
-                                    // The widths ahead are already known: only a new page writes.
-                                    if aspect[id] == nil { aspect[id] = ratio }
-                                },
-                                pageLabel: pageLabel(for: spread),
-                                onToggleChrome: { toggleChrome() },
-                                onPreviousPage: { turnSpread(by: -1) },
-                                onNextPage: { turnSpread(by: 1) }
-                            )
+                        ForEach(pagedSpreads) { spread in
+                            pagedSpreadView(spread, reversed: false)
                             .containerRelativeFrame([.horizontal, .vertical])
                             .id(spread.id)
                             // The next spread coming into view keeps the pages after it loading.
@@ -394,15 +552,19 @@ struct ReaderView: View {
                 .scrollPosition(id: spreadBinding)
                 .scrollIndicators(.hidden)
                 .scrollDisabled(isZoomed)
+                // A fresh pager for each chapter: a scroll position kept from the last one
+                // (the transition page) would otherwise carry over to the new chapter's end.
+                .id(chapter.id)
+                .simultaneousGesture(pastEndSwipe(horizontal: false))
                 .onChange(of: viewSize) { _, _ in
                     // After a rotation, back to the page being read.
-                    if let spread = currentSpread {
+                    if let spread = currentPagedSpread {
                         proxy.scrollTo(spread.id, anchor: .center)
                     }
                 }
             }
             .overlay(alignment: .bottom) {
-                if isAtEnd && !isLoading {
+                if isAtEnd && !isLoading && !hasChapterTransitionPage {
                     chapterEnd
                         .padding(.bottom, showChrome ? 124 : Space.section)
                         .transition(.opacity)
@@ -413,26 +575,8 @@ struct ReaderView: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 0) {
-                        ForEach(spreads) { spread in
-                            PagedSpreadView(
-                                manga: manga,
-                                chapter: chapter,
-                                pages: spread.pages,
-                                reversed: mode == .pagedRTL,
-                                background: readerBackground,
-                                ink: ink,
-                                liveTextEnabled: liveTextEnabled,
-                                onTap: { fraction in handleTap(fraction) },
-                                onZoom: { zoomed in isZoomed = zoomed },
-                                onAspect: { id, ratio in
-                                    // The widths ahead are already known: only a new page writes.
-                                    if aspect[id] == nil { aspect[id] = ratio }
-                                },
-                                pageLabel: pageLabel(for: spread),
-                                onToggleChrome: { toggleChrome() },
-                                onPreviousPage: { turnSpread(by: -1) },
-                                onNextPage: { turnSpread(by: 1) }
-                            )
+                        ForEach(pagedSpreads) { spread in
+                            pagedSpreadView(spread, reversed: mode == .pagedRTL)
                             .containerRelativeFrame([.horizontal, .vertical])
                             .id(spread.id)
                             // The next spread coming into view keeps the pages after it loading.
@@ -449,21 +593,101 @@ struct ReaderView: View {
                 .scrollPosition(id: spreadBinding)
                 .scrollIndicators(.hidden)
                 .scrollDisabled(isZoomed)
+                // A fresh pager for each chapter: a scroll position kept from the last one
+                // (the transition page) would otherwise carry over to the new chapter's end.
+                .id(chapter.id)
+                .simultaneousGesture(pastEndSwipe(horizontal: true))
                 .onChange(of: viewSize) { _, _ in
                     // After a rotation, back to the page being read.
-                    if let spread = currentSpread {
+                    if let spread = currentPagedSpread {
                         proxy.scrollTo(spread.id, anchor: .center)
                     }
                 }
             }
             .overlay(alignment: .bottom) {
-                if isAtEnd && !isLoading {
+                if isAtEnd && !isLoading && !hasChapterTransitionPage {
                     chapterEnd
                         .padding(.bottom, showChrome ? 124 : Space.section)
                         .transition(.opacity)
                 }
             }
         }
+    }
+
+    /// One item of the paged reader: a spread of the chapter, or the transition page to the
+    /// next or previous chapter that sits on either side of it.
+    @ViewBuilder
+    func pagedSpreadView(_ spread: ReaderSpread, reversed: Bool) -> some View {
+        if spread.id == Self.chapterTransitionID {
+            if let next = nextChapter {
+                chapterTransition(from: chapter, to: next)
+                    .contentShape(Rectangle())
+                    .onTapGesture { toggleChrome() }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Chapter \(chapter.numberText) done. Current: Chapter \(next.numberText)")
+                    .accessibilityAction(named: Text("Next chapter")) { advanceToNextChapter() }
+            }
+        } else if spread.id == Self.previousChapterTransitionID {
+            if let previous = previousChapter {
+                chapterTransition(from: previous, to: chapter)
+                    .contentShape(Rectangle())
+                    .onTapGesture { toggleChrome() }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Previous: Chapter \(previous.numberText). Current: Chapter \(chapter.numberText)")
+                    .accessibilityAction(named: Text("Previous chapter")) { openPreviousChapter() }
+            }
+        } else {
+            let pageStep = mode == .pagedRTL ? -1 : 1
+            PagedSpreadView(
+                manga: manga,
+                chapter: chapter,
+                pages: spread.pages,
+                reversed: reversed,
+                background: readerBackground,
+                ink: ink,
+                liveTextEnabled: liveTextEnabled,
+                splitHalf: spread.splitHalf,
+                options: pagedViewOptions,
+                onTap: { point, size in handleTap(point, in: size) },
+                onZoom: { zoomed in isZoomed = zoomed },
+                onAspect: { id, ratio in
+                    // The widths ahead are already known: only a new page writes.
+                    if aspect[id] == nil { aspect[id] = ratio }
+                },
+                pageLabel: pageLabel(for: spread),
+                onToggleChrome: { toggleChrome() },
+                onPreviousPage: { turnSpread(by: -pageStep) },
+                onNextPage: { turnSpread(by: pageStep) }
+            )
+        }
+    }
+
+    /// The black chapter transition shown between two chapters in the paged reader: where
+    /// the reader came from and where it is going.
+    func chapterTransition(from previous: Chapter, to current: Chapter) -> some View {
+        VStack(spacing: 24) {
+            VStack(spacing: 2) {
+                Text("Previous:")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.white)
+                Text("Chapter \(previous.numberText)")
+                    .font(.title3)
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+
+            VStack(spacing: 2) {
+                Text("Current:")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.white)
+                Text("Chapter \(current.numberText)")
+                    .font(.title3)
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.ignoresSafeArea())
+        .transition(.opacity)
     }
 
     /// The way on from the last page: the next chapter, or word that this was the last one.
@@ -583,8 +807,8 @@ struct ReaderView: View {
                             Label(option.title, systemImage: option.symbol).tag(option)
                         }
                     }
-                    Picker("Tap zones", selection: $tapLayout) {
-                        ForEach(ReaderTapLayout.allCases) { option in
+                    Picker("Tap zones", selection: activeTapZoneBinding) {
+                        ForEach(ReaderTapZone.allCases) { option in
                             Text(option.title).tag(option)
                         }
                     }
@@ -613,6 +837,12 @@ struct ReaderView: View {
                         }
                     }
                     Divider()
+                    Button(
+                        store.isBookmarked(chapter) ? "Unbookmark chapter" : "Bookmark chapter",
+                        systemImage: store.isBookmarked(chapter) ? "bookmark.fill" : "bookmark"
+                    ) {
+                        store.toggleBookmark(chapter)
+                    }
                     downloadAction
                     Divider()
                     Button("Use as default", systemImage: "pin") {
@@ -733,6 +963,7 @@ struct ReaderView: View {
                 guard !pages.isEmpty else { return }
                 let index = min(max(Int(value.rounded()) - 1, 0), pages.count - 1)
                 guard pages.indices.contains(index) else { return }
+                currentSplitHalf = 0
                 currentPageID = pages[index].id
             }
         )
@@ -812,12 +1043,20 @@ struct ReaderView: View {
     /// The pager's position, kept by page and mapped onto the spread it is in.
     var spreadBinding: Binding<String?> {
         Binding(
-            get: { currentSpread?.id },
+            get: { currentPagedSpread?.id },
             set: { newValue in
-                guard let newValue,
-                      let spread = spreads.first(where: { $0.id == newValue }),
+                guard let newValue else { return }
+                if newValue == Self.chapterTransitionID || newValue == Self.previousChapterTransitionID {
+                    currentPageID = newValue
+                    return
+                }
+                guard let spread = spreads.first(where: { $0.id == newValue }),
                       let first = spread.pages.first
                 else { return }
+                let half = spread.splitHalf ?? 0
+                if currentSplitHalf != half {
+                    currentSplitHalf = half
+                }
                 currentPageID = first.id
             }
         )
@@ -826,6 +1065,7 @@ struct ReaderView: View {
     // MARK: - Actions
 
     func toggleChrome() {
+        webtoonScrollHideDistance = 0
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
             showChrome.toggle()
             if !showChrome { showsBrightness = false }
@@ -861,71 +1101,304 @@ struct ReaderView: View {
     func markRead(_ target: Chapter) {
         guard !incognito else { return }
         store.markRead(target, manga: manga)
+        deleteDownloadAfterReadingIfNeeded(target)
     }
 
-    var tapHint: String {
-        if mode.isWebtoonLike { return "Tap the page for controls" }
-        switch tapLayout {
-        case .edgesAndCenter, .edgesOnly:
-            return "Tap the edges to turn pages"
-        case .reversed:
-            return "Middle turns pages · edges menu"
+    var activeTapZone: ReaderTapZone {
+        mode.isWebtoonLike ? store.settings.aidoku.webtoonTapZone : store.settings.aidoku.pagedTapZone
+    }
+
+    var activeTapZoneInvert: TapZoneInvertOption {
+        mode.isWebtoonLike
+            ? store.settings.aidoku.webtoonTapZoneInvert
+            : store.settings.aidoku.pagedTapZoneInvert
+    }
+
+    var pagedViewOptions: ReaderPagedOptions {
+        let aidoku = store.settings.aidoku
+        return ReaderPagedOptions(
+            scaleType: aidoku.readerScaleType,
+            zoomStart: aidoku.zoomStartPosition,
+            doubleTapAnimation: aidoku.doubleTapAnimationSpeed.animationDuration,
+            cropBorders: aidoku.cropBorders,
+            autoZoomWideImages: aidoku.zoomsIntoWideImages,
+            panWideImages: aidoku.pansWideImages,
+            splitWidePages: aidoku.splitsWidePagesPaged,
+            rotateWidePages: aidoku.rotatesWidePagesPaged,
+            doubleTapEnabled: !aidoku.disableDoubleTap
+        )
+    }
+
+    var webtoonViewOptions: ReaderWebtoonOptions {
+        let aidoku = store.settings.aidoku
+        return ReaderWebtoonOptions(
+            cropBorders: aidoku.cropsWebtoonBorders,
+            splitWidePages: aidoku.splitsWidePagesWebtoon,
+            rotateWidePages: aidoku.rotatesWidePagesWebtoon
+        )
+    }
+
+    /// How much horizontal padding the long strip takes from its side padding setting.
+    var webtoonSidePaddingPoints: CGFloat {
+        let percent = CGFloat(store.settings.aidoku.webtoonSidePadding)
+        guard percent > 0, viewSize.width > 0 else { return 0 }
+        return viewSize.width * percent / 200
+    }
+
+    func handleWebtoonScroll(from oldY: CGFloat, to newY: CGFloat) {
+        guard showChrome, !isLoading else { return }
+        guard newY > oldY else {
+            webtoonScrollHideDistance = 0
+            return
+        }
+        // Scroll updates arrive in small steps, so the distance is gathered across them.
+        webtoonScrollHideDistance += newY - oldY
+        let threshold = CGFloat(store.settings.aidoku.hideMenuOnScrollSensitivity.hideDistance)
+        guard webtoonScrollHideDistance >= threshold else { return }
+        webtoonScrollHideDistance = 0
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+            showChrome = false
+            showsBrightness = false
         }
     }
 
-    func handleTap(_ fraction: CGFloat) {
-        let fraction = store.settings.aidoku.invertTapZones ? 1 - fraction : fraction
+    var activeTapZoneBinding: Binding<ReaderTapZone> {
+        Binding(
+            get: { activeTapZone },
+            set: { value in
+                if mode.isWebtoonLike {
+                    store.settings.aidoku.webtoonTapZone = value
+                } else {
+                    store.settings.aidoku.pagedTapZone = value
+                }
+                store.save()
+            }
+        )
+    }
+
+    func flashTapZoneHint() {
+        guard store.settings.aidoku.showsTapZonesOnStart, activeTapZone != .disabled else { return }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            showsTapZoneHint = true
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.8))
+            withAnimation(.easeOut(duration: 0.25)) {
+                showsTapZoneHint = false
+            }
+        }
+    }
+
+    func flashReadingModeHint() {
+        guard store.settings.aidoku.showsReadingModeOnStart else { return }
+        hasShownReadingModeHint = true
+        withAnimation(.easeInOut(duration: 0.2)) {
+            showsReadingModeHint = true
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.4))
+            withAnimation(.easeOut(duration: 0.25)) {
+                showsReadingModeHint = false
+            }
+        }
+    }
+
+    func flashForEInk() {
+        eInkFlashGeneration += 1
+        let generation = eInkFlashGeneration
+        showsEInkFlash = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(90))
+            guard generation == eInkFlashGeneration else { return }
+            showsEInkFlash = false
+        }
+    }
+
+    func handleTap(_ point: CGPoint, in size: CGSize) {
+        if showsTapZoneHint {
+            withAnimation(.easeOut(duration: 0.15)) {
+                showsTapZoneHint = false
+            }
+        }
+        let zone = activeTapZone
+        let action = zone.action(at: point, in: size, inversion: activeTapZoneInvert)
+        if mode.isWebtoonLike {
+            if store.settings.aidoku.allowsWebtoonDoubleTapZoom {
+                let now = Date()
+                if now.timeIntervalSince(lastWebtoonTapDate) < 0.3 {
+                    lastWebtoonTapDate = .distantPast
+                    pendingWebtoonTapTask?.cancel()
+                    pendingWebtoonTapTask = nil
+                    toggleWebtoonZoom()
+                    return
+                }
+                lastWebtoonTapDate = now
+                pendingWebtoonTapTask?.cancel()
+                pendingWebtoonTapTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(280))
+                    guard !Task.isCancelled else { return }
+                    performWebtoonTap(action)
+                }
+                return
+            }
+            performWebtoonTap(action)
+            return
+        }
         // In a paged chapter the left edge goes back and the right forward, or the other way
         // for right-to-left manga; the chosen layout decides which zones do that and which
         // open the menu.
         let leftDelta = mode == .pagedRTL ? 1 : -1
-        switch tapLayout {
-        case .edgesAndCenter:
-            if fraction < 0.32 {
-                turnSpread(by: leftDelta)
-            } else if fraction > 0.68 {
-                turnSpread(by: -leftDelta)
-            } else {
-                toggleChrome()
-            }
-        case .reversed:
-            if fraction < 0.32 || fraction > 0.68 {
-                toggleChrome()
-            } else if fraction < 0.5 {
-                turnSpread(by: leftDelta)
-            } else {
-                turnSpread(by: -leftDelta)
-            }
-        case .edgesOnly:
-            if fraction < 0.32 {
-                turnSpread(by: leftDelta)
-            } else if fraction > 0.68 {
-                turnSpread(by: -leftDelta)
-            }
+        switch action {
+        case .previous:
+            turnSpread(by: leftDelta)
+        case .next:
+            turnSpread(by: -leftDelta)
+        case .menu:
+            toggleChrome()
         }
     }
 
-    func turnSpread(by delta: Int) {
-        guard !spreads.isEmpty else { return }
-        let target = currentSpreadIndex + delta
-        guard spreads.indices.contains(target),
-              let first = spreads[target].pages.first
-        else { return }
+    private func performWebtoonTap(_ action: ReaderTapZone.TapAction) {
+        switch action {
+        case .menu: toggleChrome()
+        case .previous: stepWebtoonPage(by: -1)
+        case .next: stepWebtoonPage(by: 1)
+        }
+    }
 
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
-            currentPageID = first.id
+    private func toggleWebtoonZoom() {
+        guard let pageID = currentPageID ?? webtoonSections.first?.pages.first?.id else { return }
+        if store.settings.aidoku.disablesWebtoonZoomOut {
+            if zoomedWebtoonPageID == nil {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                    zoomedWebtoonPageID = pageID
+                }
+            }
+            return
+        }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+            zoomedWebtoonPageID = zoomedWebtoonPageID == pageID ? nil : pageID
+        }
+    }
+
+    func stepWebtoonPage(by delta: Int) {
+        let list = webtoonSections.flatMap(\.pages)
+        let ids = list.isEmpty ? pages.map(\.id) : list.map(\.id)
+        guard let current = currentPageID, let index = ids.firstIndex(of: current) else { return }
+        let target = index + delta
+        guard ids.indices.contains(target) else { return }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+            currentPageID = ids[target]
+        }
+    }
+
+    /// A swipe carried past a chapter transition page opens that chapter; the previous
+    /// chapter's transition page sits before its first page, the next one's after its last.
+    func pastEndSwipe(horizontal: Bool) -> some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onChanged { _ in
+                if !swipeTracking {
+                    swipeTracking = true
+                    swipeBeganOnTransition = currentPageID == Self.chapterTransitionID
+                    swipeBeganOnPreviousTransition = isOnPreviousTransitionPage
+                }
+            }
+            .onEnded { value in
+                let beganOnNext = swipeBeganOnTransition
+                let beganOnPrevious = swipeBeganOnPreviousTransition
+                swipeTracking = false
+                swipeBeganOnTransition = false
+                swipeBeganOnPreviousTransition = false
+                guard !isZoomed, !isLoading else { return }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                let alongHorizontal = abs(dx) > abs(dy)
+                if horizontal {
+                    guard alongHorizontal else { return }
+                    let left = dx < -44
+                    let right = dx > 44
+                    let forward = mode == .pagedRTL ? right : left
+                    let backward = mode == .pagedRTL ? left : right
+                    if beganOnNext, forward {
+                        advanceToNextChapter()
+                    } else if beganOnPrevious, backward {
+                        openPreviousChapter()
+                    } else if forward, isAtEnd, !hasChapterTransitionPage {
+                        advanceToNextChapter()
+                    } else if backward, isAtStart, !hasPreviousChapterTransitionPage {
+                        openPreviousChapter()
+                    }
+                } else {
+                    guard abs(dy) > abs(dx) else { return }
+                    if beganOnNext, dy < -44 {
+                        advanceToNextChapter()
+                    } else if beganOnPrevious, dy > 44 {
+                        openPreviousChapter()
+                    } else if dy < -44, isAtEnd, !hasChapterTransitionPage {
+                        advanceToNextChapter()
+                    } else if dy > 44, isAtStart, !hasPreviousChapterTransitionPage {
+                        openPreviousChapter()
+                    }
+                }
+            }
+    }
+
+    /// Opens the chapter after this one, staying in the reader.
+    func advanceToNextChapter() {
+        guard let next = nextChapter else { return }
+        open(next)
+    }
+
+    /// Opens the chapter before this one at its last page, staying in the reader.
+    func openPreviousChapter() {
+        guard let previous = previousChapter, !isLoading else { return }
+        open(previous, finished: false, atEnd: true)
+    }
+
+    func turnSpread(by delta: Int) {
+        let list = pagedSpreads
+        guard !list.isEmpty else { return }
+        let currentID = isOnTransitionPage ? currentPageID : currentSpread?.id
+        guard let currentID, let current = list.firstIndex(where: { $0.id == currentID }) else { return }
+        let target = current + delta
+        let forwardDelta = mode == .pagedRTL ? -1 : 1
+        guard list.indices.contains(target) else {
+            if (delta > 0) == (forwardDelta > 0) {
+                advanceToNextChapter()
+            } else {
+                openPreviousChapter()
+            }
+            return
+        }
+        let destination = list[target]
+        let animation: Animation? = store.settings.aidoku.animatePageTransitions && !reduceMotion
+            ? .easeInOut(duration: 0.22)
+            : nil
+        withAnimation(animation) {
+            if destination.id == Self.chapterTransitionID || destination.id == Self.previousChapterTransitionID {
+                currentSplitHalf = 0
+                currentPageID = destination.id
+            } else if let first = destination.pages.first {
+                currentSplitHalf = destination.splitHalf ?? 0
+                currentPageID = first.id
+            }
         }
     }
 
     func normalizePosition() {
+        if isOnTransitionPage { return }
         guard let first = currentSpread?.pages.first else { return }
         if currentPageID != nil {
+            currentSplitHalf = currentSpread?.splitHalf ?? 0
             currentPageID = first.id
         }
     }
 
     func handlePageChange() {
         guard !pages.isEmpty else { return }
+        if store.settings.aidoku.flashesOnPageChange, mode.isPaged, !isOnTransitionPage {
+            flashForEInk()
+        }
         advanceWebtoonChapterIfNeeded()
         guard !pages.isEmpty else { return }
         if !incognito {
@@ -940,6 +1413,8 @@ struct ReaderView: View {
         preloadUpcoming()
         ensureAspects()
         requestNextWebtoonIfNearEnd()
+        preloadNextChapterIfNearEnd()
+        preloadPreviousChapterIfNearStart()
     }
 
 

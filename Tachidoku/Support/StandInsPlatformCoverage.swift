@@ -13,7 +13,7 @@ import CoreGraphics
 import ImageIO
 
 final class NativeCoverageBitmap {
-    let cgImage: CGImage?
+    var cgImage: CGImage?
     let data: Data
     let width: Int32
     let height: Int32
@@ -158,12 +158,26 @@ extension VirtualMachine {
         register("kotlinx.serialization.internal.EnumsKt.createAnnotatedEnumSerializer(Ljava/lang/String;[Ljava/lang/Enum;[Ljava/lang/String;[[Ljava/lang/annotation/Annotation;[Ljava/lang/annotation/Annotation;)Lkotlinx/serialization/KSerializer;") { vm, args in
             .object(vm.allocateForeign("kotlinx.serialization.internal.EnumSerializer", NativeSerializerBox(first: vm.handle(args, 1))))
         }
+        var byteArraySerializerHandle: UInt32 = 0
         register("kotlinx.serialization.builtins.BuiltinSerializersKt.ByteArraySerializer()Lkotlinx/serialization/KSerializer;") { vm, _ in
-            .object(vm.allocateForeign("kotlinx.serialization.internal.ByteArraySerializer", NativeSerializerBox()))
+            if byteArraySerializerHandle == 0 {
+                byteArraySerializerHandle = vm.allocateForeign(
+                    "kotlinx.serialization.internal.ByteArraySerializer",
+                    NativeSerializerBox()
+                )
+            }
+            return .object(byteArraySerializerHandle)
         }
         register("kotlinx.serialization.encoding.AbstractDecoder.decodeSerializableValue(Lkotlinx/serialization/DeserializationStrategy;Ljava/lang/Object;)Ljava/lang/Object;") { vm, args in
-            _ = vm.handle(args, 1)
-            return .object(vm.handle(args, 2))
+            let decoder = vm.handle(args, 0)
+            let strategy = vm.handle(args, 1)
+            if strategy == 0 { return .object(0) }
+            return try vm.call(
+                method: "deserialize",
+                descriptor: "(Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;",
+                on: strategy,
+                arguments: [.object(decoder)]
+            ).value
         }
         register("kotlinx.serialization.encoding.AbstractEncoder.encodeSerializableValue(Lkotlinx/serialization/SerializationStrategy;Ljava/lang/Object;)V") { _, _ in .void }
         register("kotlinx.serialization.modules.SerializersModuleBuildersKt.EmptySerializersModule()Lkotlinx/serialization/modules/SerializersModule;") { vm, _ in
@@ -177,6 +191,7 @@ extension VirtualMachine {
             vm.foreign[vm.handle(args, 0)] = NativeSerializerBox(first: vm.handle(args, 2))
             return .void
         }
+        seedEnum("kotlinx.serialization.protobuf.ProtoIntegerType", ["DEFAULT", "SIGNED", "FIXED"])
         register("kotlinx.serialization.protobuf.ProtoIntegerType.values()[Lkotlinx/serialization/protobuf/ProtoIntegerType;") { vm, _ in
             let names = ["DEFAULT", "SIGNED", "FIXED"]
             let words = names.map { vm.enumConstant(owner: "kotlinx.serialization.protobuf.ProtoIntegerType", names: names, wanted: $0) }
@@ -354,6 +369,16 @@ extension VirtualMachine {
             }
             return .object(vm.allocateForeign("okhttp3.Headers", headers))
         }
+        register("okhttp3.Headers$Companion.of(Ljava/util/Map;)Lokhttp3/Headers;") { vm, args in
+            let headers = NativeHeaders()
+            if let map = vm.payload(at: vm.handle(args, 1), as: NativeMap.self) {
+                for (key, value) in map.entries {
+                    let name = vm.string(at: map.keyHandles[key] ?? 0) ?? key
+                    headers.entries.append((name, vm.stringValue(of: value)))
+                }
+            }
+            return .object(vm.allocateForeign("okhttp3.Headers", headers))
+        }
         register("okhttp3.ConnectionPool.<init>(IJLjava/util/concurrent/TimeUnit;)V") { vm, args in
             guard vm.handle(args, 0) != 0 else { throw InterpreterError.nullReference("ConnectionPool.<init>") }
             vm.foreign[vm.handle(args, 0)] = NSNull()
@@ -392,7 +417,8 @@ extension VirtualMachine {
         let builder = "okhttp3.HttpUrl$Builder"
         register("\(builder).addEncodedPathSegment(Ljava/lang/String;)Lokhttp3/HttpUrl$Builder;") { vm, args in
             let url = try vm.url(args, 0, "HttpUrl.Builder.addEncodedPathSegment")
-            url.segments.append(vm.text(args, 1))
+            let text = vm.text(args, 1)
+            NativeHttpUrl.pushPathSegment(text.removingPercentEncoding ?? text, to: url)
             return .object(vm.handle(args, 0))
         }
         register("\(builder).encodedFragment(Ljava/lang/String;)Lokhttp3/HttpUrl$Builder;") { vm, args in
@@ -1235,19 +1261,24 @@ extension VirtualMachine {
         register("java.text.SimpleDateFormat.parse(Ljava/lang/String;Ljava/text/ParsePosition;)Ljava/util/Date;") { vm, args in
             guard let format = vm.payload(at: vm.handle(args, 0), as: NativeSimpleDateFormat.self) else { return .object(0) }
             let text = vm.text(args, 1)
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.dateFormat = format.pattern
-            if let date = formatter.date(from: text) {
-                vm.payload(at: vm.handle(args, 2), as: NativeParsePosition.self)?.index = Int32(text.count)
-                return .object(vm.allocateForeign("java.util.Date", date))
+            guard let parsed = TimePattern.parsed(text, pattern: format.pattern, locale: format.locale, zone: format.zone) else {
+                vm.payload(at: vm.handle(args, 2), as: NativeParsePosition.self)?.errorIndex = 0
+                return .object(0)
             }
-            vm.payload(at: vm.handle(args, 2), as: NativeParsePosition.self)?.errorIndex = 0
-            return .object(0)
+            vm.payload(at: vm.handle(args, 2), as: NativeParsePosition.self)?.index = Int32(text.count)
+            let millis = TimeMath.millis(from: parsed.fields, offsetSeconds: parsed.offsetSeconds ?? 0)
+            return .object(vm.allocateForeign("java.util.Date", NativeDate(millis: millis)))
         }
         register("java.text.DateFormat.format(Ljava/util/Date;)Ljava/lang/String;") { vm, args in
             guard let format = vm.payload(at: vm.handle(args, 0), as: NativeSimpleDateFormat.self) else { return .object(vm.stringHandle("")) }
-            let date = vm.payload(at: vm.handle(args, 1), as: Date.self) ?? Date(timeIntervalSince1970: Double(vm.long(args, 1)) / 1000)
+            let date: Date
+            if let value = vm.payload(at: vm.handle(args, 1), as: NativeDate.self) {
+                date = Date(timeIntervalSince1970: Double(value.millis) / 1000)
+            } else if let value = vm.payload(at: vm.handle(args, 1), as: Date.self) {
+                date = value
+            } else {
+                date = Date(timeIntervalSince1970: Double(vm.long(args, 1)) / 1000)
+            }
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.dateFormat = format.pattern

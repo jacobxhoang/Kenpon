@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
 
 struct ExtensionsView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.appTheme) private var theme
 
     @State private var isImporting = false
     @State private var isImportingLocal = false
@@ -121,6 +122,7 @@ struct ExtensionsView: View {
 
     var body: some View {
         List {
+            Group {
             Section {
                 ForEach(otherRepositories) { repository in
                     if repository.isBuiltIn {
@@ -256,7 +258,7 @@ struct ExtensionsView: View {
                             .font(.title3)
                             .foregroundStyle(.tint)
                             .frame(width: 38, height: 38)
-                            .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .background(theme.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                             .accessibilityHidden(true)
 
                         VStack(alignment: .leading, spacing: 2) {
@@ -288,6 +290,8 @@ struct ExtensionsView: View {
                     Text("What is missing")
                 }
             }
+            }
+            .themedListRow()
         }
         .task {
             // The built-in catalogue is read in the background at launch: wait for it first,
@@ -301,6 +305,7 @@ struct ExtensionsView: View {
             }
             await store.installMissingInterpreterCopies()
         }
+        .themedScreenBackground()
         .navigationTitle("Extensions")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -589,6 +594,7 @@ private struct ExtensionDetailView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Group {
                 Section("Package") {
                     LabeledContent("Name", value: item.displayName)
                     LabeledContent("Package", value: item.packageName)
@@ -624,7 +630,10 @@ private struct ExtensionDetailView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+                }
+                .themedListRow()
             }
+            .themedScreenBackground()
             .navigationTitle(item.displayName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

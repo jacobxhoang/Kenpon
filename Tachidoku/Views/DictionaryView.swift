@@ -18,6 +18,7 @@ struct DictionaryView: View {
     var body: some View {
         @Bindable var store = store
         Form {
+            Group {
             Section {
                 Text("Import Yomitan-compatible term dictionaries (.zip) to look up words with the field below or from a page in the reader.")
                     .font(.footnote)
@@ -67,7 +68,10 @@ struct DictionaryView: View {
                     .textInputAutocapitalization(.never)
                 lookupResults
             }
+            }
+            .themedListRow()
         }
+        .themedScreenBackground()
         .navigationTitle("Dictionary")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: query) {

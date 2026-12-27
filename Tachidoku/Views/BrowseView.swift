@@ -134,6 +134,7 @@ struct BrowseView: View {
                     } header: {
                         Text("Sources")
                     }
+                    .themedListRow()
                 } else if otherSources.isEmpty, !allOtherSources.isEmpty {
                     Section {
                         VStack(alignment: .leading, spacing: 8) {
@@ -149,6 +150,7 @@ struct BrowseView: View {
                         }
                         .padding(.vertical, 4)
                     }
+                    .themedListRow()
                 }
 
                 if !store.scriptedSources.isEmpty {
@@ -168,6 +170,7 @@ struct BrowseView: View {
                     } footer: {
                         Text("JavaScript sources that run entirely on this device. Add one from the Files app with the + button.")
                     }
+                    .themedListRow()
                 }
 
                 if !animeSources.isEmpty {
@@ -184,6 +187,7 @@ struct BrowseView: View {
                     } header: {
                         Text("Anime sources")
                     }
+                    .themedListRow()
                 }
 
                 if !mangaSources.isEmpty {
@@ -200,8 +204,10 @@ struct BrowseView: View {
                     } header: {
                         Text(animeSources.isEmpty ? "Sources" : "Manga sources")
                     }
+                    .themedListRow()
                 }
             }
+            .themedScreenBackground()
             .navigationTitle("Browse")
             .toolbar {
                 if showsCloseButton {
@@ -323,6 +329,8 @@ struct BrowseView: View {
 private struct SourceRow: View {
     let item: SourceSummary
 
+    @Environment(\.appTheme) private var theme
+
     var body: some View {
         HStack(spacing: 14) {
             SourceIcon(item: item)
@@ -348,7 +356,7 @@ private struct SourceRow: View {
                     .foregroundStyle(.primary)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .background(theme.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .accessibilityLabel("Language \(languageBadge)")
             }
 
@@ -375,6 +383,7 @@ private struct SourceIcon: View {
     let item: SourceSummary
 
     @Environment(AppStore.self) private var store
+    @Environment(\.appTheme) private var theme
 
     private var installedExtension: InstalledExtension? {
         guard !item.packageName.isEmpty else { return nil }
@@ -405,7 +414,7 @@ private struct SourceIcon: View {
                     .font(.title3)
                     .foregroundStyle(.tint)
                     .frame(width: 38, height: 38)
-                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .background(theme.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             }
         }
         .accessibilityHidden(true)
@@ -416,6 +425,7 @@ struct SourceBrowserView: View {
     let sourceID: String
 
     @Environment(AppStore.self) private var store
+    @Environment(\.appTheme) private var theme
 
     @State private var mangas: [Manga] = []
     @State private var subSources: [SubSource] = []
@@ -431,6 +441,8 @@ struct SourceBrowserView: View {
     @State private var draftFilters: [SourceFilter] = []
     @State private var isShowingFilters = false
     @State private var showsSourceSettings = false
+    @State private var showsSourceWebsite = false
+    @State private var sourceWebsite: URL?
     @State private var didApplyFilters = false
     @State private var didLoadFilters = false
     @State private var filtersTask: Task<[SourceFilter], Never>?
@@ -481,6 +493,7 @@ struct SourceBrowserView: View {
                 subSourceList
             }
         }
+        .themedScreenBackground()
         .navigationTitle(source?.name ?? "Source")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: subSources.isEmpty ? "Search source" : "Search extensions")
@@ -503,6 +516,15 @@ struct SourceBrowserView: View {
                     }
                 }
             }
+            if let sourceWebsite {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showsSourceWebsite = true
+                    } label: {
+                        Label("Open source website", systemImage: "safari")
+                    }
+                }
+            }
             if let source, !source.packageName.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -515,6 +537,15 @@ struct SourceBrowserView: View {
         }
         .sheet(isPresented: $showsSourceSettings) {
             SourcePreferencesView(sourceID: sourceID)
+        }
+        .sheet(isPresented: $showsSourceWebsite) {
+            if let sourceWebsite {
+                SafariView(url: sourceWebsite)
+                    .ignoresSafeArea()
+            }
+        }
+        .task(id: sourceID) {
+            sourceWebsite = await source?.websiteURL()
         }
         .sheet(isPresented: $isShowingFilters) {
             SourceFilterSheet(
@@ -565,7 +596,7 @@ struct SourceBrowserView: View {
                                 .monospaced()
                                 .foregroundStyle(.primary)
                                 .frame(width: 34, height: 24)
-                                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .background(theme.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                                 .accessibilityLabel("Language \(subSource.language.uppercased())")
 
                             Text(subSource.name)
@@ -580,6 +611,7 @@ struct SourceBrowserView: View {
             } footer: {
                 Text("\(subSources.count) extensions in this source.")
             }
+            .themedListRow()
         }
     }
 

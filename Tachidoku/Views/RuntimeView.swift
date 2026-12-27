@@ -17,6 +17,7 @@ struct RuntimeView: View {
 
     var body: some View {
         List {
+            Group {
             if let report {
                 Section {
                     LabeledContent("DEX", value: report.dexFileName)
@@ -130,7 +131,10 @@ struct RuntimeView: View {
                     ProgressView()
                 }
             }
+            }
+            .themedListRow()
         }
+        .themedScreenBackground()
         .navigationTitle("Extension runtime")
         .navigationBarTitleDisplayMode(.inline)
         .task {

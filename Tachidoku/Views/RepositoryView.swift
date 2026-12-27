@@ -13,6 +13,7 @@ struct RepositoryView: View {
     let repository: ExtensionRepositories.Repository
 
     @Environment(AppStore.self) private var store
+    @Environment(\.appTheme) private var theme
 
     @State private var installingPackage: String?
     @State private var installProgress: Double = 0
@@ -96,6 +97,7 @@ struct RepositoryView: View {
                 list
             }
         }
+        .themedScreenBackground()
         .navigationTitle(repository.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -146,6 +148,7 @@ struct RepositoryView: View {
                     }
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                    .listRowBackground(theme.background)
                 }
             }
 
@@ -161,6 +164,7 @@ struct RepositoryView: View {
                     .buttonStyle(.borderedProminent)
                 }
                 .listRowSeparator(.hidden)
+                .listRowBackground(theme.background)
             } else if visible.isEmpty {
                 ContentUnavailableView {
                     Label("No extensions match", systemImage: "magnifyingglass")
@@ -168,6 +172,7 @@ struct RepositoryView: View {
                     Text("Nothing in this repository matches “\(query)”.")
                 }
                 .listRowSeparator(.hidden)
+                .listRowBackground(theme.background)
             } else {
                 if languageFilter != .all {
                     HStack(spacing: 8) {
@@ -183,13 +188,16 @@ struct RepositoryView: View {
                         .frame(minHeight: 44)
                     }
                     .listRowSeparator(.hidden)
+                    .listRowBackground(theme.background)
                 }
 
                 ForEach(visible) { entry in
                     row(for: entry)
+                        .listRowBackground(theme.background)
                 }
             }
         }
+        .themedScreenBackground()
         .listStyle(.plain)
         .searchable(text: $query, prompt: "Search \(filtered.count) extensions")
         .overlay(alignment: .top) {

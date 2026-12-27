@@ -1,6 +1,6 @@
 name: Extension runtime
 
-# Builds what the app needs to run extensions (see EXTENSION-RUNTIME.md):
+# Builds what the app needs to run extensions (see docs/EXTENSION-RUNTIME.md):
 #   jvm   OpenJDK's iOS port (Zero interpreter) as static libraries + java.home
 #   host  the extension host's JARs, from ExtensionHost/ in this repository
 #   ipa   an unsigned IPA with the two linked and bundled: extensions run out of the box

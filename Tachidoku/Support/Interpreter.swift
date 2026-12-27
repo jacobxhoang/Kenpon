@@ -15,6 +15,9 @@ enum InterpreterError: LocalizedError {
     case missingClass(String)
     case unsupportedOpcode(String)
     case javaException(String)
+    /// An object the extension's own code threw: its class and message, kept apart from a
+    /// stand-in's error words so catch blocks can match the class and reports can name it.
+    case javaThrown(type: String, message: String)
     case nullReference(String)
     case badRegister(Int)
     case badIndex(String)
@@ -35,6 +38,8 @@ enum InterpreterError: LocalizedError {
             return "The package has no class \(name)."
         case .javaException(let detail):
             return "The extension threw \(detail)."
+        case .javaThrown(let type, let message):
+            return message.isEmpty ? "The extension threw \(type)." : "The extension threw \(type): \(message)."
         case .unsupportedOpcode(let name):
             return "The interpreter does not run \(name) yet."
         case .nullReference(let name):
@@ -54,7 +59,7 @@ enum InterpreterError: LocalizedError {
         case .divideByZero(let detail):
             return "Division by zero in \(detail)."
         case .stackOverflow:
-            return "The call stack is too deep (limit 256 calls)."
+            return "The call stack is too deep."
         case .budget:
             return "The method ran past the instruction budget."
         case .malformed(let detail):
@@ -71,6 +76,7 @@ extension InterpreterError {
         case .cast: return "java.lang.ClassCastException"
         case .arrayIndex: return "java.lang.ArrayIndexOutOfBoundsException"
         case .divideByZero: return "java.lang.ArithmeticException"
+        case .javaThrown(let type, _): return type
         case .javaException(let detail):
             let head = detail.split(separator: ":", maxSplits: 1)
                 .first.map(String.init)?
@@ -93,7 +99,10 @@ extension InterpreterError {
             }
             return "java.lang.Exception"
         default:
-            return "java.lang.Exception"
+            // The interpreter's own gaps take part as errors: an extension's catch-all
+            // cleanup (its finally blocks) still runs, while a catch of Exception does not
+            // swallow them.
+            return "java.lang.Error"
         }
     }
 
@@ -104,6 +113,7 @@ extension InterpreterError {
         case .cast(let detail): return detail
         case .arrayIndex(let index, let count): return "Array index \(index) outside 0..<\(count)"
         case .divideByZero(let detail): return "Division by zero in \(detail)"
+        case .javaThrown(_, let message): return message
         case .javaException(let detail):
             if let separator = detail.firstIndex(of: ":") {
                 let head = String(detail[..<separator]).trimmingCharacters(in: .whitespaces)
@@ -141,6 +151,8 @@ struct InstanceFields {
     private var entries: [(key: Int, value: UInt64)] = []
 
     var isEmpty: Bool { entries.isEmpty }
+
+    var allValues: [UInt64] { entries.map { $0.value } }
 
     subscript(key: Int) -> UInt64? {
         get {
@@ -392,7 +404,7 @@ final class VirtualMachine {
 
     private let dex: DexFile
     private let budget: Int
-    private let maxDepth = 256
+    private let maxDepth = 1024
 
     private var heap: [HeapObject] = []
     private var stringHandles: [String: UInt32] = [:]
@@ -477,6 +489,11 @@ final class VirtualMachine {
     private var initializedClasses: Set<String> = []
     var lazyInitializers: [UInt32: UInt32] = [:]
     var suspendedHandle: UInt32 = 0
+    /// How deep the machine is in a fire-and-forget `launch` block, and how many
+    /// delays it has taken there: a launched loop that would wait forever lets the
+    /// block return as suspended after a bounded run.
+    var launchDepth = 0
+    var launchDelayCount = 0
 
     private(set) var instructionCount = 0
     private(set) var callCount = 0
@@ -494,6 +511,7 @@ final class VirtualMachine {
     /// the app gets past a site's challenge: asked when a request comes back
     /// guarded, with the address and the user agent to open it as.
     var webChallenge: ((String, String) -> WebChallengeResult?)?
+    var webFetch: ((String, String, String, [String: String], Data?) -> WebChallengeFetched?)?
 
     /// Makes a page the app runs for real, for an extension that loads its site's own
     /// JavaScript in a web view: the page's scripts execute, and the Java objects it was
@@ -528,7 +546,7 @@ final class VirtualMachine {
     /// Calendar's constants, whose class the package does not carry.
     var libraryStaticFields: [String: UInt64] = [:]
 
-    init(dex: DexFile, budget: Int = 20_000_000) {
+    init(dex: DexFile, budget: Int = 100_000_000) {
         self.dex = dex
         self.budget = budget
         staticFieldCount = dex.fieldReferences.count
@@ -536,7 +554,13 @@ final class VirtualMachine {
         staticFieldValues.initialize(repeating: 0, count: max(staticFieldCount, 1))
         staticFieldFlags = UnsafeMutablePointer<UInt64>.allocate(capacity: max((staticFieldCount + 63) / 64, 1))
         staticFieldFlags.initialize(repeating: 0, count: max((staticFieldCount + 63) / 64, 1))
+        if ProcessInfo.processInfo.environment["YOMU_TRACE"] != nil { trace = true }
         installNatives()
+    }
+
+    func debugTrace(_ text: String) {
+        guard ProcessInfo.processInfo.environment["YOMU_TRACE"] != nil else { return }
+        FileHandle.standardError.write(Data(("TRACE " + text + "\n").utf8))
     }
 
     deinit {
@@ -634,6 +658,7 @@ final class VirtualMachine {
         arguments: [RuntimeValue] = []
     ) throws -> Outcome {
         guard let object = object(at: receiver) else {
+            debugTrace("null call \(name) stack=\(callStack) recent=\(recentOperations.suffix(8))")
             throw InterpreterError.nullReference(name)
         }
         let className = runtimeClassName(of: object)
@@ -1045,6 +1070,13 @@ final class VirtualMachine {
         dex.classNamed(name) != nil
     }
 
+    /// A string-keyed static field of a package class, initialized on first read.
+    func staticFieldHandle(owner: String, name: String) -> UInt32? {
+        guard let index = fieldReferenceIndex(owner: owner, name: name) else { return nil }
+        let handle = UInt32(truncatingIfNeeded: staticValue(at: index))
+        return handle == 0 ? nil : handle
+    }
+
     /// The superclass a package class names, when the package has one.
     func classSuperName(_ name: String) -> String? {
         dex.classNamed(name)?.superName
@@ -1114,6 +1146,32 @@ final class VirtualMachine {
     /// Handles whose `toString()` is being asked for right now, so a `toString()` that
     /// stringifies itself falls back to the class name instead of recursing.
     private var stringifying: Set<UInt32> = []
+
+    /// The message a thrown object carries, from its Throwable payload, its fields, or the
+    /// getMessage/toString methods its own class or a stand-in answers with.
+    func throwableDescription(_ handle: UInt32) -> String {
+        if let message = message(of: handle), !message.isEmpty { return message }
+        if case .instance(let instance)? = object(at: handle) {
+            for (index, ref) in dex.fieldReferences.enumerated()
+            where ref.name == "detailMessage" || ref.name == "message" {
+                guard let bits = instance.fields[index] else { continue }
+                let value = UInt32(truncatingIfNeeded: bits)
+                if value != 0, let text = string(at: value), !text.isEmpty { return text }
+            }
+        }
+        if let outcome = try? call(method: "getMessage", descriptor: "()Ljava/lang/String;", on: handle),
+           case .object(let textHandle) = outcome.value,
+           let text = string(at: textHandle), !text.isEmpty {
+            return text
+        }
+        if let outcome = try? call(method: "toString", descriptor: "()Ljava/lang/String;", on: handle),
+           case .object(let textHandle) = outcome.value,
+           let text = string(at: textHandle), !text.isEmpty,
+           text != describe(.object(handle)) {
+            return text
+        }
+        return ""
+    }
 
     /// The text of an object the way Java's `String.valueOf` does: a string is itself, null is
     /// "null", and anything else answers its own `toString()` — a jsoup element its HTML,
@@ -1220,6 +1278,7 @@ final class VirtualMachine {
 
     private func instanceObject(at handle: UInt32) throws -> HeapInstance {
         guard case .instance(let instance)? = object(at: handle) else {
+            debugTrace("null instance stack=\(callStack) recent=\(recentOperations.suffix(8))")
             throw InterpreterError.nullReference("object")
         }
         return instance
@@ -1582,6 +1641,7 @@ final class VirtualMachine {
                 )
             }
             guard receiver != 0 else {
+                debugTrace("null invoke \(dex.methodReferences[referenceIndex].key) stack=\(callStack) recent=\(recentOperations.suffix(8))")
                 throw InterpreterError.nullReference(dex.methodReferences[referenceIndex].key)
             }
 
@@ -1589,10 +1649,11 @@ final class VirtualMachine {
             if let object = object(at: receiver) {
                 actualClass = runtimeClassName(of: object)
             } else {
+                debugTrace("null receiver \(dex.methodReferences[referenceIndex].key) stack=\(callStack) recent=\(recentOperations.suffix(8))")
                 throw InterpreterError.nullReference(dex.methodReferences[referenceIndex].key)
             }
 
-            let target = callableVirtual(referenceIndex: referenceIndex, owner: actualClass)
+            var target = callableVirtual(referenceIndex: referenceIndex, owner: actualClass)
             if case .missing = target, let proxy = payload(at: receiver, as: NativeCoverageProxy.self) {
                 let reference = dex.methodReferences[referenceIndex]
                 return try invokeCoverageProxy(
@@ -1603,6 +1664,12 @@ final class VirtualMachine {
                     descriptor: reference.descriptor,
                     argumentWords: argumentWords
                 )
+            }
+            if case .missing = target {
+                let reference = dex.methodReferences[referenceIndex]
+                if let native = nativeFor(owner: reference.owner, name: reference.name, descriptor: reference.descriptor) {
+                    target = .native(native)
+                }
             }
             return try perform(target, argumentWords: argumentWords, referenceIndex: referenceIndex)
         }
@@ -1730,7 +1797,10 @@ final class VirtualMachine {
         var raised: InterpreterError?
 
         while pc < units.count {
-            guard instructionCount < budget else { throw InterpreterError.budget }
+            guard instructionCount < budget else {
+                debugTrace("budget \(classInfo.name).\(method.name) pc=\(pc) stack=\(callStack) recent=\(recentOperations.suffix(15))")
+                throw InterpreterError.budget
+            }
             instructionCount += 1
 
             // The instruction at this code unit, decoded once: a payload is data
@@ -1760,6 +1830,24 @@ final class VirtualMachine {
                 recentOperations.append("\(classInfo.name).\(method.name)@\(pc) \(op.name)")
                 if recentOperations.count > 40 {
                     recentOperations.removeFirst(recentOperations.count - 40)
+                }
+                if let optrace = ProcessInfo.processInfo.environment["YOMU_OPTRACE"],
+                   optrace == "all" || method.name == optrace || optrace == classInfo.name + "." + method.name {
+                    var line = "op \(classInfo.name).\(method.name)@\(pc) \(op.name)"
+                    if (0x6E...0x72).contains(op.opcode) || (0x74...0x78).contains(op.opcode),
+                       op.reference >= 0, op.reference < dex.methodReferences.count {
+                        line += " -> \(dex.methodReferences[op.reference].key)"
+                    } else if (0x52...0x6D).contains(op.opcode),
+                              op.reference >= 0, op.reference < dex.fieldReferences.count {
+                        let field = dex.fieldReferences[op.reference]
+                        line += " -> \(field.owner).\(field.name) \(field.type)"
+                    } else if op.opcode == 0x1A || op.opcode == 0x1B {
+                        let text = (try? constantStringHandle(op.reference)).flatMap { string(at: $0) } ?? ""
+                        line += " -> \"\(text)\""
+                    } else if (0x12...0x19).contains(op.opcode) {
+                        line += " -> \(op.literal)"
+                    }
+                    debugTrace(line)
                 }
             }
 
@@ -1876,12 +1964,15 @@ final class VirtualMachine {
                 var type = "java.lang.Throwable"
                 if case .instance(let instance)? = object(at: handle) {
                     let name = instance.className
-                    if name.hasSuffix("Exception") || name.hasSuffix("Error") || name.hasSuffix("Throwable") {
+                    let chain = supertypeChain(of: name)
+                    if name.hasSuffix("Exception") || name.hasSuffix("Error") || name.hasSuffix("Throwable")
+                        || chain.contains("java.lang.Throwable") {
                         type = name
                     }
                 }
-                let detail = message(of: handle) ?? ""
-                throw InterpreterError.javaException(detail.isEmpty ? "\(type):" : "\(type): \(detail)")
+                let detail = throwableDescription(handle)
+                debugTrace("throw \(type) \(detail) stack=\(callStack) recent=\(recentOperations.suffix(10))")
+                throw InterpreterError.javaThrown(type: type, message: detail)
 
             // MARK: arrays
             case 0x21:
@@ -2260,7 +2351,7 @@ final class VirtualMachine {
         for block in method.tries where pc >= block.start && pc < block.start + block.count {
             for entry in block.handlers {
                 if let type = entry.type {
-                    if Self.catches(handlerType: type, thrown: thrown) { return entry.address }
+                    if catches(handlerType: type, thrown: thrown) { return entry.address }
                 } else {
                     return entry.address
                 }
@@ -2270,25 +2361,26 @@ final class VirtualMachine {
     }
 
     private static func isJavaThrown(_ error: InterpreterError) -> Bool {
-        switch error {
-        case .javaException, .nullReference, .cast, .arrayIndex, .divideByZero: return true
-        default: return false
-        }
+        _ = error
+        return true
     }
 
     private static func exceptionName(of error: InterpreterError) -> String {
         error.thrownType
     }
 
-    private static func catches(handlerType: String, thrown: String) -> Bool {
+    private func catches(handlerType: String, thrown: String) -> Bool {
         let target = DexFile.className(from: handlerType)
-        if target == "java.lang.Throwable" || target == "java.lang.Exception" { return true }
+        if target == "java.lang.Throwable" || target == "java.lang.Object" { return true }
         if target == thrown { return true }
-        var current = superclass(of: thrown)
+        // The class hierarchy comes from the package's own classes and the library types,
+        // so an obfuscated exception class still matches the catch blocks its bases do.
+        if supertypeChain(of: thrown).contains(target) { return true }
+        var current = Self.superclass(of: thrown)
         var seen = Set<String>()
         while let name = current, seen.insert(name).inserted {
             if name == target { return true }
-            current = superclass(of: name)
+            current = Self.superclass(of: name)
         }
         return false
     }
@@ -2634,6 +2726,39 @@ final class VirtualMachine {
                 return .int(a == b ? 1 : 0)
             case (.instance(let a), .instance(let b)):
                 if a === b { return .int(1) }
+                if let left = vm.payload(at: lhs, as: NativeBox.self),
+                   let right = vm.payload(at: rhs, as: NativeBox.self),
+                   a.className == b.className {
+                    return .int(left.bits == right.bits ? 1 : 0)
+                }
+                if let left = vm.payload(at: lhs, as: NativeLongBox.self),
+                   let right = vm.payload(at: rhs, as: NativeLongBox.self) {
+                    return .int(left.value == right.value ? 1 : 0)
+                }
+                if let left = vm.payload(at: lhs, as: NativeDoubleBox.self),
+                   let right = vm.payload(at: rhs, as: NativeDoubleBox.self) {
+                    return .int(left.value == right.value ? 1 : 0)
+                }
+                if let left = vm.payload(at: lhs, as: NativeHttpUrl.self),
+                   let right = vm.payload(at: rhs, as: NativeHttpUrl.self) {
+                    return .int(left.string == right.string ? 1 : 0)
+                }
+                if let left = vm.payload(at: lhs, as: NativeURI.self),
+                   let right = vm.payload(at: rhs, as: NativeURI.self) {
+                    return .int(left.text == right.text ? 1 : 0)
+                }
+                if let left = vm.payload(at: lhs, as: NativeURL.self),
+                   let right = vm.payload(at: rhs, as: NativeURL.self) {
+                    return .int(left.text == right.text ? 1 : 0)
+                }
+                if let left = vm.payload(at: lhs, as: NativeFile.self),
+                   let right = vm.payload(at: rhs, as: NativeFile.self) {
+                    return .int(left.path == right.path ? 1 : 0)
+                }
+                if let left = vm.payload(at: lhs, as: NativeBigInteger.self),
+                   let right = vm.payload(at: rhs, as: NativeBigInteger.self) {
+                    return .int(left.compare(right) == 0 ? 1 : 0)
+                }
                 return .int(vm.sameInstance(lhs, rhs) ? 1 : 0)
             case (.array(let a), .array(let b)):
                 return .int(a === b ? 1 : 0)
@@ -2660,10 +2785,13 @@ final class VirtualMachine {
         }
 
         natives["java.lang.Class.getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;"] = { vm, args in
-            guard args.count >= 2, case .classObject? = vm.object(at: args[0]) else {
+            guard args.count >= 2, case .classObject(let owner)? = vm.object(at: args[0]) else {
                 throw InterpreterError.nullReference("Class.getDeclaredField")
             }
-            return .object(vm.runtimeInstance("java.lang.reflect.Field"))
+            return .object(vm.allocateForeign(
+                "java.lang.reflect.Field",
+                NativeSweepReflectField(owner: DexFile.className(from: owner), name: vm.text(args, 1))
+            ))
         }
 
         natives["java.lang.reflect.AccessibleObject.setAccessible(Z)V"] = { _, args in

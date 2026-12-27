@@ -28,6 +28,10 @@ final class CloudflarePrompt {
         let passed = await task.value
         shown = nil
         declined[host] = passed ? nil : Date()
+        if passed {
+            let cookies = await ExtensionStore.shared.webViewCookies(for: url)
+            try? await ExtensionStore.shared.passCookiesToHost(cookies, for: url)
+        }
         return passed
     }
 

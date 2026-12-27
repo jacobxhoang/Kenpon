@@ -295,7 +295,7 @@ extension VirtualMachine {
             for value in items(args) {
                 let pair = try transform(vm.handle(args, 1), value)
                 if let entry = vm.payload(at: pair, as: NativePair.self) {
-                    result.entries[vm.stringValue(of: entry.first)] = entry.second
+                    vm.setMapEntry(result, key: entry.first, value: entry.second)
                 }
             }
             return .object(vm.allocateForeign("java.util.LinkedHashMap", result))
@@ -304,7 +304,7 @@ extension VirtualMachine {
             let result = NativeMap()
             for value in items(args) {
                 let key = try transform(vm.handle(args, 1), value)
-                result.entries[vm.stringValue(of: key)] = value
+                vm.setMapEntry(result, key: key, value: value)
             }
             return .object(vm.allocateForeign("java.util.LinkedHashMap", result))
         }
@@ -312,7 +312,7 @@ extension VirtualMachine {
             let result = NativeMap()
             for value in items(args) {
                 let mapped = try transform(vm.handle(args, 1), value)
-                result.entries[vm.stringValue(of: value)] = mapped
+                vm.setMapEntry(result, key: value, value: mapped)
             }
             return .object(vm.allocateForeign("java.util.LinkedHashMap", result))
         }

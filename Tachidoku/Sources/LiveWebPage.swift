@@ -71,11 +71,14 @@ final class HostLivePage: NSObject, LiveWebPage, WKNavigationDelegate, WKScriptM
             self.webView.customUserAgent = userAgent.isEmpty ? nil : userAgent
             self.finished = false
             self.lastActivity = Date()
-            self.webView.loadHTMLString(html, baseURL: URL(string: base) ?? URL(string: "about:blank"))
+            let target = URL(string: base) ?? URL(string: "about:blank")
+            self.seedCookies(for: target) {
+                self.webView.loadHTMLString(html, baseURL: target)
+            }
         }
     }
 
-    func loadAddress(_ address: String, userAgent: String, interfaces: [String]) {
+    func loadAddress(_ address: String, userAgent: String, interfaces: [String], headers: [String: String]) {
         run {
             self.install(interfaces: interfaces)
             self.webView.customUserAgent = userAgent.isEmpty ? nil : userAgent
@@ -84,8 +87,51 @@ final class HostLivePage: NSObject, LiveWebPage, WKNavigationDelegate, WKScriptM
             self.lastActivity = Date()
             var request = URLRequest(url: url)
             if !userAgent.isEmpty { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
-            self.webView.load(request)
+            for (name, value) in headers where request.value(forHTTPHeaderField: name) == nil {
+                request.setValue(value, forHTTPHeaderField: name)
+            }
+            self.seedCookies(for: url) {
+                self.webView.load(request)
+            }
         }
+    }
+
+    /// Puts the cookies the app already holds in front of the page, so a remembered sign-in
+    /// or clearance is there before the site's first script runs.
+    private func seedCookies(for url: URL?, _ load: @escaping @MainActor () -> Void) {
+        guard let url, !(url.absoluteString == "about:blank") else {
+            load()
+            return
+        }
+        let cookies = WebCookieStore.shared.cookies(for: url).compactMap(Self.httpCookie)
+        guard !cookies.isEmpty else {
+            load()
+            return
+        }
+        let store = webView.configuration.websiteDataStore.httpCookieStore
+        let group = DispatchGroup()
+        for cookie in cookies {
+            group.enter()
+            store.setCookie(cookie) { group.leave() }
+        }
+        group.notify(queue: .main) {
+            MainActor.assumeIsolated { load() }
+        }
+    }
+
+    private static func httpCookie(_ cookie: StoredCookie) -> HTTPCookie? {
+        var properties: [HTTPCookiePropertyKey: Any] = [
+            .name: cookie.name,
+            .value: cookie.value,
+            .domain: cookie.domain.isEmpty ? "" : cookie.domain,
+            .path: cookie.path.isEmpty ? "/" : cookie.path,
+        ]
+        if let expires = cookie.expiresAt {
+            properties[.expires] = Date(timeIntervalSince1970: expires)
+        }
+        if cookie.secure { properties[.secure] = "TRUE" }
+        if cookie.httpOnly { properties[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
+        return HTTPCookie(properties: properties)
     }
 
     /// Gives the page a shim for each interface the extension registered, so the site's script
@@ -141,18 +187,31 @@ final class HostLivePage: NSObject, LiveWebPage, WKNavigationDelegate, WKScriptM
 
     func evaluate(_ script: String) -> String {
         var answer = "null"
-        run {
-            let semaphore = DispatchSemaphore(value: 0)
+        let semaphore = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async {
             self.webView.evaluateJavaScript(script) { value, error in
                 defer { semaphore.signal() }
                 guard error == nil else { return }
                 answer = Self.json(value)
             }
-            // A script that never answers — a promise that never settles — must not hold the
-            // extension's thread: the answer is null and the page carries on.
-            _ = semaphore.wait(timeout: .now() + 5)
         }
+        // A script that never answers — a promise that never settles — must not hold the
+        // extension's thread: the answer is null and the page carries on.
+        _ = semaphore.wait(timeout: .now() + 5)
         return answer
+    }
+
+    func cookies() -> [StoredCookie] {
+        var all: [HTTPCookie] = []
+        let semaphore = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async {
+            self.webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
+                all = cookies
+                semaphore.signal()
+            }
+        }
+        guard semaphore.wait(timeout: .now() + 3) == .success else { return [] }
+        return all.map(WebCookieStore.stored)
     }
 
     func title() -> String {
@@ -242,6 +301,13 @@ final class HostLivePage: NSObject, LiveWebPage, WKNavigationDelegate, WKScriptM
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
         finished = true
         lastActivity = Date()
+        let address = webView.url
+        Task { [weak self] in
+            await WebCookieStore.shared.importFromWebKit()
+            guard let address = address ?? self?.webView.url else { return }
+            let cookies = await ExtensionStore.shared.webViewCookies(for: address)
+            for cookie in cookies { WebCookieStore.shared.store(WebCookieStore.stored(cookie)) }
+        }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: Error) {

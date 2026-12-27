@@ -10,6 +10,27 @@
 import SwiftUI
 import UIKit
 
+/// The display options that shape a paged spread: how the image scales, where a
+/// zoom starts, wide-page handling and the double tap zoom.
+struct ReaderPagedOptions: Equatable {
+    var scaleType: ScaleTypeOption = .fitScreen
+    var zoomStart: ZoomStartPositionOption = .automatic
+    var doubleTapAnimation: Double? = 0.5
+    var cropBorders = false
+    var autoZoomWideImages = true
+    var panWideImages = true
+    var splitWidePages = false
+    var rotateWidePages = false
+    var doubleTapEnabled = true
+}
+
+/// The display options that shape a page in the long strip scroll.
+struct ReaderWebtoonOptions: Equatable {
+    var cropBorders = false
+    var splitWidePages = false
+    var rotateWidePages = false
+}
+
 /// One spread: a page, or two side by side, with pinch to zoom, panning while
 /// zoomed and a double tap between fit and 2×.
 struct PagedSpreadView: View {
@@ -21,7 +42,10 @@ struct PagedSpreadView: View {
     /// What sits on the page: the spinner has to contrast with the background.
     let ink: Color
     let liveTextEnabled: Bool
-    let onTap: (CGFloat) -> Void
+    /// When a wide page was split in two, which half this spread shows.
+    let splitHalf: Int?
+    let options: ReaderPagedOptions
+    let onTap: (CGPoint, CGSize) -> Void
     let onZoom: (Bool) -> Void
     let onAspect: (String, CGFloat) -> Void
     let pageLabel: String
@@ -36,6 +60,7 @@ struct PagedSpreadView: View {
     @State private var baseZoom: CGFloat = 1
     @State private var offset: CGSize = .zero
     @State private var baseOffset: CGSize = .zero
+    @State private var containerSize: CGSize = .zero
     @State private var pendingTap: Task<Void, Never>?
     @State private var lastTapDate = Date.distantPast
 
@@ -47,7 +72,9 @@ struct PagedSpreadView: View {
         background: Color,
         ink: Color,
         liveTextEnabled: Bool,
-        onTap: @escaping (CGFloat) -> Void,
+        splitHalf: Int? = nil,
+        options: ReaderPagedOptions = ReaderPagedOptions(),
+        onTap: @escaping (CGPoint, CGSize) -> Void,
         onZoom: @escaping (Bool) -> Void,
         onAspect: @escaping (String, CGFloat) -> Void,
         pageLabel: String,
@@ -62,6 +89,8 @@ struct PagedSpreadView: View {
         self.background = background
         self.ink = ink
         self.liveTextEnabled = liveTextEnabled
+        self.splitHalf = splitHalf
+        self.options = options
         self.onTap = onTap
         self.onZoom = onZoom
         self.onAspect = onAspect
@@ -70,9 +99,16 @@ struct PagedSpreadView: View {
         self.onPreviousPage = onPreviousPage
         self.onNextPage = onNextPage
 
-        // A spread both pages of which are prefetched is drawn on the first frame.
-        let cached = pages.map { ImageStore.shared.cachedPageImage(for: $0, manga: manga, chapter: chapter) }
-        _images = State(initialValue: cached.allSatisfy { $0 != nil } ? cached.compactMap { $0 } : [])
+        // A spread both pages of which are prefetched is drawn on the first frame, as long
+        // as nothing has to be cut out of it first.
+        if splitHalf == nil, !options.cropBorders {
+            let cached = pages.map { ImageStore.shared.cachedPageImage(for: $0, manga: manga, chapter: chapter) }
+            _images = State(initialValue: cached.allSatisfy { $0 != nil } ? cached.compactMap { $0 } : [])
+        }
+    }
+
+    private var imageTaskKey: String {
+        "\(pages.map(\.id).joined(separator: "|"))|\(splitHalf.map(String.init) ?? "-")|\(options.cropBorders ? 1 : 0)"
     }
 
     var body: some View {
@@ -114,6 +150,14 @@ struct PagedSpreadView: View {
                         onZoom(zoom > 1.01)
                     }
             )
+            .onAppear {
+                containerSize = geometry.size
+                resetZoomForLayout(geometry.size)
+            }
+            .onChange(of: geometry.size) { _, newSize in
+                containerSize = newSize
+                resetZoomForLayout(newSize)
+            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(pageLabel)
@@ -122,74 +166,192 @@ struct PagedSpreadView: View {
         .accessibilityAction(named: Text("Next page")) { onNextPage() }
         .accessibilityAction(named: Text("Previous page")) { onPreviousPage() }
         .accessibilityAction(named: Text("Show reader controls")) { onToggleChrome() }
-        .task(id: pages.map(\.id).joined(separator: "|")) {
-            zoom = 1
-            baseZoom = 1
-            offset = .zero
-            baseOffset = .zero
-            onZoom(false)
+        .task(id: imageTaskKey) {
+            await loadImages()
+        }
+    }
 
-            // Both pages of a spread load at once, so the spread shows when the slower one is in.
-            var loaded: [UIImage?] = pages.map {
-                ImageStore.shared.cachedPageImage(for: $0, manga: manga, chapter: chapter)
-            }
-            if loaded.contains(where: { $0 == nil }) {
-                await withTaskGroup(of: (Int, UIImage).self) { group in
-                    for (position, page) in pages.enumerated() where loaded[position] == nil {
-                        group.addTask {
-                            (position, await ImageStore.shared.pageImage(for: page, manga: manga, chapter: chapter))
-                        }
-                    }
-                    for await (position, image) in group {
-                        loaded[position] = image
+    @MainActor
+    private func loadImages() async {
+        zoom = 1
+        baseZoom = 1
+        offset = .zero
+        baseOffset = .zero
+        onZoom(false)
+
+        // Both pages of a spread load at once, so the spread shows when the slower one is in.
+        var loaded: [UIImage?] = pages.map {
+            ImageStore.shared.cachedPageImage(for: $0, manga: manga, chapter: chapter)
+        }
+        if loaded.contains(where: { $0 == nil }) {
+            await withTaskGroup(of: (Int, UIImage).self) { group in
+                for (position, page) in pages.enumerated() where loaded[position] == nil {
+                    group.addTask {
+                        (position, await ImageStore.shared.pageImage(for: page, manga: manga, chapter: chapter))
                     }
                 }
-            }
-            let images = loaded.compactMap { $0 }
-            self.images = images
-
-            for (page, image) in zip(pages, images) {
-                let size = image.size
-                onAspect(page.id, size.height > 0 ? size.width / size.height : 1)
+                for await (position, image) in group {
+                    loaded[position] = image
+                }
             }
         }
+        guard !Task.isCancelled else { return }
+        let fullImages = loaded.compactMap { $0 }
+        guard !fullImages.isEmpty else { return }
+
+        for (page, image) in zip(pages, fullImages) {
+            let size = image.size
+            onAspect(page.id, size.height > 0 ? size.width / size.height : 1)
+        }
+
+        let crop = options.cropBorders
+        let half = pages.count == 1 ? splitHalf : nil
+        let processed = fullImages.map { image -> UIImage in
+            var result = image
+            if crop { result = ReaderImageEdits.croppedBorders(result) }
+            if let half { result = ReaderImageEdits.croppedHalf(result, half: half) }
+            return result
+        }
+        images = processed
+        resetZoomForLayout(containerSize)
     }
 
     @ViewBuilder
     private func pannable(size: CGSize) -> some View {
-        let content = spread
+        let content = spread(in: size)
             .frame(width: size.width, height: size.height)
             .scaleEffect(zoom)
             .offset(offset)
             .contentShape(Rectangle())
 
-        if zoom > 1 {
+        if canPan(in: size) {
             content.gesture(dragGesture(in: size))
         } else {
             content
         }
     }
 
+    private func canPan(in size: CGSize) -> Bool {
+        guard zoom > 1.01 else { return false }
+        if options.panWideImages { return true }
+        let wide = images.contains { $0.size.width > $0.size.height * 1.05 }
+        return !wide
+    }
+
     @ViewBuilder
-    private var spread: some View {
+    private func spread(in size: CGSize) -> some View {
         if pages.count == 2, images.count == 2 {
+            let half = CGSize(width: size.width / 2, height: size.height)
             HStack(spacing: 0) {
                 if reversed {
-                    pageImage(images[1])
-                    pageImage(images[0])
+                    pageImage(images[1], in: half)
+                    pageImage(images[0], in: half)
                 } else {
-                    pageImage(images[0])
-                    pageImage(images[1])
+                    pageImage(images[0], in: half)
+                    pageImage(images[1], in: half)
                 }
             }
         } else if let image = images.first {
-            pageImage(image)
+            pageImage(image, in: size, rotated: shouldRotate(image, in: size))
         }
     }
 
-    private func pageImage(_ image: UIImage) -> some View {
-        LiveTextPageImage(image: image, liveTextEnabled: liveTextEnabled)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    private func shouldRotate(_ image: UIImage, in size: CGSize) -> Bool {
+        options.rotateWidePages
+            && splitHalf == nil
+            && pages.count == 1
+            && images.count == 1
+            && image.size.width > image.size.height * 1.05
+            && size.height > size.width
+    }
+
+    @ViewBuilder
+    private func pageImage(_ image: UIImage, in size: CGSize, rotated: Bool = false) -> some View {
+        if rotated {
+            let scale = min(
+                size.width / max(image.size.height, 1),
+                size.height / max(image.size.width, 1)
+            )
+            let width = image.size.width * scale
+            let height = image.size.height * scale
+            LiveTextPageImage(image: image, liveTextEnabled: liveTextEnabled, contentMode: .scaleAspectFit)
+                .frame(width: width, height: height)
+                .rotationEffect(.degrees(90))
+                .frame(width: size.width, height: size.height)
+        } else {
+            let target = displayedSize(for: image, in: size)
+            LiveTextPageImage(
+                image: image,
+                liveTextEnabled: liveTextEnabled,
+                contentMode: options.scaleType == .stretch ? .scaleToFill : .scaleAspectFit
+            )
+            .frame(width: target.width, height: target.height)
+            .frame(width: size.width, height: size.height)
+            .clipped()
+        }
+    }
+
+    /// How large the page is drawn inside the viewport for the chosen scale type.
+    private func displayedSize(for image: UIImage, in size: CGSize) -> CGSize {
+        let imageWidth = max(image.size.width, 1)
+        let imageHeight = max(image.size.height, 1)
+        switch options.scaleType {
+        case .stretch:
+            return size
+        case .fitScreen, .smartFit:
+            let scale = min(size.width / imageWidth, size.height / imageHeight)
+            return CGSize(width: imageWidth * scale, height: imageHeight * scale)
+        case .fitWidth:
+            let scale = size.width / imageWidth
+            return CGSize(width: size.width, height: imageHeight * scale)
+        case .fitHeight:
+            let scale = size.height / imageHeight
+            return CGSize(width: imageWidth * scale, height: size.height)
+        case .originalSize:
+            return CGSize(width: imageWidth, height: imageHeight)
+        }
+    }
+
+    private func initialZoom(in size: CGSize) -> CGFloat {
+        guard options.autoZoomWideImages, options.scaleType == .fitScreen,
+              splitHalf == nil, pages.count == 1, let image = images.first
+        else { return 1 }
+        let ratio = image.size.width / max(image.size.height, 1)
+        let containerRatio = size.width / max(size.height, 1)
+        guard ratio > 1.05, ratio > containerRatio else { return 1 }
+        if options.rotateWidePages, size.height > size.width { return 1 }
+        let displayedHeight = size.width / ratio
+        guard displayedHeight > 0 else { return 1 }
+        return min(max(size.height / displayedHeight, 1), 4)
+    }
+
+    private func initialOffset(for zoom: CGFloat, in size: CGSize) -> CGSize {
+        guard zoom > 1.01 else { return .zero }
+        let maxX = (zoom - 1) * size.width / 2
+        switch options.zoomStart {
+        case .left: return CGSize(width: maxX, height: 0)
+        case .right: return CGSize(width: -maxX, height: 0)
+        case .center: return .zero
+        case .automatic: return CGSize(width: reversed ? -maxX : maxX, height: 0)
+        }
+    }
+
+    private func resetZoomForLayout(_ size: CGSize) {
+        guard size.width > 0, size.height > 0, !images.isEmpty else {
+            zoom = 1
+            baseZoom = 1
+            offset = .zero
+            baseOffset = .zero
+            onZoom(false)
+            return
+        }
+        let initial = initialZoom(in: size)
+        let initialOffset = initialOffset(for: initial, in: size)
+        zoom = initial
+        baseZoom = initial
+        offset = initialOffset
+        baseOffset = initialOffset
+        onZoom(initial > 1.01)
     }
 
     private func dragGesture(in size: CGSize) -> some Gesture {
@@ -217,12 +379,16 @@ struct PagedSpreadView: View {
     }
 
     private func handleTap(at location: CGPoint, in size: CGSize) {
+        guard options.doubleTapEnabled else {
+            onTap(location, size)
+            return
+        }
         let now = Date()
         if now.timeIntervalSince(lastTapDate) < 0.3 {
             lastTapDate = .distantPast
             pendingTap?.cancel()
             pendingTap = nil
-            toggleZoom()
+            toggleZoom(at: location, in: size)
             return
         }
 
@@ -231,19 +397,62 @@ struct PagedSpreadView: View {
         pendingTap = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(280))
             guard !Task.isCancelled else { return }
-            let fraction = min(max(location.x / max(size.width, 1), 0), 1)
-            onTap(fraction)
+            onTap(location, size)
         }
     }
 
-    private func toggleZoom() {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-            zoom = zoom > 1 ? 1 : 2
-            offset = .zero
-            baseOffset = .zero
+    private func toggleZoom(at location: CGPoint, in size: CGSize) {
+        let duration = options.doubleTapAnimation
+        let animate = !reduceMotion && duration != nil
+
+        func apply(_ changes: () -> Void) {
+            if animate, let duration {
+                withAnimation(.easeInOut(duration: duration)) {
+                    changes()
+                }
+            } else {
+                changes()
+            }
         }
-        baseZoom = zoom
-        onZoom(zoom > 1)
+
+        if zoom > 1.01 {
+            apply {
+                zoom = 1
+                offset = .zero
+            }
+            baseZoom = 1
+            baseOffset = .zero
+            onZoom(false)
+            return
+        }
+
+        let targetZoom: CGFloat = 2
+        let maxX = (targetZoom - 1) * size.width / 2
+        let targetOffset: CGSize
+        switch options.zoomStart {
+        case .left:
+            targetOffset = CGSize(width: maxX, height: 0)
+        case .right:
+            targetOffset = CGSize(width: -maxX, height: 0)
+        case .center:
+            targetOffset = .zero
+        case .automatic:
+            let x = min(max(location.x / max(size.width, 1), 0), 1)
+            if x < 0.4 {
+                targetOffset = CGSize(width: maxX, height: 0)
+            } else if x > 0.6 {
+                targetOffset = CGSize(width: -maxX, height: 0)
+            } else {
+                targetOffset = .zero
+            }
+        }
+        apply {
+            zoom = targetZoom
+            offset = targetOffset
+        }
+        baseZoom = targetZoom
+        baseOffset = targetOffset
+        onZoom(true)
     }
 }
 
@@ -253,9 +462,13 @@ struct WebtoonPageView: View {
     let page: PageRef
     let ink: Color
     let liveTextEnabled: Bool
+    let options: ReaderWebtoonOptions
+    let isZoomed: Bool
     let onTap: () -> Void
 
     @State private var image: UIImage?
+    /// The two halves of a wide page cut apart, worked out once when the page loads.
+    @State private var splitHalves: [UIImage] = []
 
     init(
         manga: Manga,
@@ -263,6 +476,8 @@ struct WebtoonPageView: View {
         page: PageRef,
         ink: Color,
         liveTextEnabled: Bool,
+        options: ReaderWebtoonOptions = ReaderWebtoonOptions(),
+        isZoomed: Bool = false,
         onTap: @escaping () -> Void
     ) {
         self.manga = manga
@@ -270,17 +485,34 @@ struct WebtoonPageView: View {
         self.page = page
         self.ink = ink
         self.liveTextEnabled = liveTextEnabled
+        self.options = options
+        self.isZoomed = isZoomed
         self.onTap = onTap
-        // A page prefetched is drawn on the first frame, with no placeholder before it.
-        _image = State(initialValue: ImageStore.shared.cachedPageImage(for: page, manga: manga, chapter: chapter))
+        // A page prefetched is drawn on the first frame, with no placeholder before it,
+        // unless it still has to be edited into the shape the settings ask for.
+        if !options.cropBorders, !options.rotateWidePages, !options.splitWidePages {
+            _image = State(initialValue: ImageStore.shared.cachedPageImage(for: page, manga: manga, chapter: chapter))
+        }
+    }
+
+    private var imageTaskKey: String {
+        "\(page.id)|\(options.cropBorders ? 1 : 0)|\(options.rotateWidePages ? 1 : 0)|\(options.splitWidePages ? 1 : 0)"
     }
 
     var body: some View {
         Group {
             if let image {
-                LiveTextPageImage(image: image, liveTextEnabled: liveTextEnabled)
-                    .aspectRatio(image.size.width / max(image.size.height, 1), contentMode: .fit)
-                    .frame(maxWidth: .infinity)
+                if options.splitWidePages, image.size.width > image.size.height * 1.05,
+                   splitHalves.count == 2 {
+                    VStack(spacing: 0) {
+                        halfImage(splitHalves[0])
+                        halfImage(splitHalves[1])
+                    }
+                    .scaleEffect(isZoomed ? 2 : 1)
+                    .clipped()
+                } else {
+                    pageImage(image)
+                }
             } else {
                 Rectangle()
                     .fill(ink.opacity(0.10))
@@ -292,18 +524,59 @@ struct WebtoonPageView: View {
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture { onTap() }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Page \(page.index + 1)")
         .accessibilityAddTraits(.isButton)
         .accessibilityHint("Shows or hides reader controls")
         .accessibilityAction { onTap() }
-        .task(id: page.id) {
-            if let cached = ImageStore.shared.cachedPageImage(for: page, manga: manga, chapter: chapter) {
-                image = cached
-                return
+        .task(id: imageTaskKey) {
+            var loaded = ImageStore.shared.cachedPageImage(for: page, manga: manga, chapter: chapter)
+            if loaded == nil {
+                loaded = await ImageStore.shared.pageImage(for: page, manga: manga, chapter: chapter)
             }
-            image = await ImageStore.shared.pageImage(for: page, manga: manga, chapter: chapter)
+            guard !Task.isCancelled else { return }
+            if let raw = loaded {
+                let crop = options.cropBorders
+                let rotate = options.rotateWidePages && !options.splitWidePages
+                let split = options.splitWidePages && raw.size.width > raw.size.height * 1.05
+                if crop || rotate || split {
+                    let prepared = await Task.detached(priority: .userInitiated) { () -> (UIImage, [UIImage]) in
+                        var result = raw
+                        let isWide = result.size.width > result.size.height * 1.05
+                        if crop { result = ReaderImageEdits.croppedBorders(result) }
+                        if rotate, isWide { result = ReaderImageEdits.rotatedClockwise(result) }
+                        var halves: [UIImage] = []
+                        if split, result.size.width > result.size.height * 1.05 {
+                            halves = [
+                                ReaderImageEdits.croppedHalf(result, half: 0),
+                                ReaderImageEdits.croppedHalf(result, half: 1),
+                            ]
+                        }
+                        return (result, halves)
+                    }.value
+                    guard !Task.isCancelled else { return }
+                    image = prepared.0
+                    splitHalves = prepared.1
+                    return
+                }
+            }
+            guard !Task.isCancelled else { return }
+            image = loaded
+            splitHalves = []
         }
+    }
+
+    private func pageImage(_ image: UIImage) -> some View {
+        LiveTextPageImage(image: image, liveTextEnabled: liveTextEnabled)
+            .aspectRatio(image.size.width / max(image.size.height, 1), contentMode: .fit)
+            .frame(maxWidth: .infinity)
+            .scaleEffect(isZoomed ? 2 : 1)
+            .clipped()
+    }
+
+    private func halfImage(_ image: UIImage) -> some View {
+        LiveTextPageImage(image: image, liveTextEnabled: liveTextEnabled)
+            .aspectRatio(image.size.width / max(image.size.height, 1), contentMode: .fit)
+            .frame(maxWidth: .infinity)
     }
 }

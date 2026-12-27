@@ -14,6 +14,7 @@ final class AppStore {
     var library: [LibraryEntry] = []
     var progress: [String: ReadingProgress] = [:]
     var readChapters: Set<String> = []
+    var bookmarkedChapters: Set<String> = []
     var settings = Settings()
     var selectedTab: AppTab = .library
     /// False until the state file has been read: the first screen shows its placeholders
@@ -163,6 +164,7 @@ final class AppStore {
             library = state.library
             progress = state.progress
             readChapters = state.readChapters
+            bookmarkedChapters = state.bookmarkedChapters ?? []
             settings = state.settings
             settings.tabs = AppTab.normalized(settings.tabs)
             removedSampleBooks = state.removedSampleBooks ?? false
@@ -741,7 +743,8 @@ final class AppStore {
                     idSuffix: position == 0 ? "" : ":\(position)",
                     sourceIndex: descriptor.index,
                     nameOverride: descriptor.name,
-                    languageOverride: descriptor.language
+                    languageOverride: descriptor.language,
+                    supportsLatestOverride: descriptor.supportsLatest
                 )
                 interpreterByPackageKind["\(item.packageName)|\(source.kind.rawValue)", default: []]
                     .append(source)
@@ -1127,13 +1130,23 @@ final class AppStore {
 
     /// Whether new chapters of a title should be downloaded as the update check finds them.
     func autoDownloads(_ manga: Manga) -> Bool {
-        library.first(where: { $0.manga.id == manga.id })?.autoDownload ?? false
+        library.first(where: { $0.manga.id == manga.id })?.autoDownload
+            ?? settings.aidoku.downloadsNewChaptersGlobally
     }
 
     func setAutoDownload(_ enabled: Bool, for manga: Manga) {
         guard let index = library.firstIndex(where: { $0.manga.id == manga.id }) else { return }
-        library[index].autoDownload = enabled ? true : nil
+        library[index].autoDownload = enabled == settings.aidoku.downloadsNewChaptersGlobally ? nil : enabled
         save()
+    }
+
+    /// Whether a title belongs to a category left out of downloads.
+    func isCategoryExcludedFromDownloads(_ mangaID: String) -> Bool {
+        let excluded = Set(settings.aidoku.excludedDownloadCategories)
+        guard !excluded.isEmpty,
+              let entry = library.first(where: { $0.manga.id == mangaID })
+        else { return false }
+        return entry.categoryIDs.contains { excluded.contains($0) }
     }
 
     /// Whether a title is kept at the top of the library.
@@ -1227,7 +1240,8 @@ final class AppStore {
 
             // A title set to download its new chapters gets them now, the way Mihon's
             // library does.
-            if library[index].autoDownload == true, !fresh.isEmpty {
+            if autoDownloads(library[index].manga), !fresh.isEmpty,
+               !isCategoryExcludedFromDownloads(id) {
                 let manga = library[index].manga
                 downloads.enqueue(chapters: fresh, manga: manga)
             }
@@ -1376,6 +1390,9 @@ final class AppStore {
     /// Removes a shelf; the titles that were on it stay in the library.
     func removeCategory(_ category: LibraryCategory) {
         categories.removeAll { $0.id == category.id }
+        if settings.aidoku.excludedDownloadCategories.contains(category.id) {
+            settings.aidoku.excludedDownloadCategories.removeAll { $0 == category.id }
+        }
 
         for index in library.indices {
             library[index].categoryIDs = library[index].categoryIDs.filter { $0 != category.id }
@@ -1499,6 +1516,19 @@ final class AppStore {
         readChapters.contains(chapter.id)
     }
 
+    func isBookmarked(_ chapter: Chapter) -> Bool {
+        bookmarkedChapters.contains(chapter.id)
+    }
+
+    func toggleBookmark(_ chapter: Chapter) {
+        if bookmarkedChapters.contains(chapter.id) {
+            bookmarkedChapters.remove(chapter.id)
+        } else {
+            bookmarkedChapters.insert(chapter.id)
+        }
+        save()
+    }
+
     func updateProgress(manga: Manga, chapter: Chapter, page: Int, total: Int) {
         guard total > 0 else { return }
         let clamped = min(max(page, 0), total - 1)
@@ -1521,12 +1551,13 @@ final class AppStore {
         save()
     }
 
-    func markRead(_ chapter: Chapter, manga: Manga) {
+    func markRead(_ chapter: Chapter, manga: Manga, manual: Bool = false) {
         if readChapters.insert(chapter.id).inserted {
             adjustUnreadCount(for: manga.id, by: -1)
             syncTracker(mangaID: manga.id, chapterNumber: chapter.number)
         }
-        if settings.aidoku.deleteDownloadAfterReading {
+        if manual, settings.aidoku.removesAfterMarkedAsRead,
+           settings.aidoku.allowsDeletingBookmarkedChapters || !isBookmarked(chapter) {
             downloads.remove(key: chapter.id)
         }
         settleUpdate(for: chapter, mangaID: manga.id)
@@ -1571,6 +1602,7 @@ final class AppStore {
         library.removeAll()
         progress.removeAll()
         readChapters.removeAll()
+        bookmarkedChapters.removeAll()
         history.removeAll()
         recentSearches.removeAll()
         categories.removeAll()
@@ -1601,8 +1633,13 @@ final class AppStore {
     func markAllRead(_ chapters: [Chapter], manga: Manga) {
         guard !chapters.isEmpty else { return }
         var newlyRead: [Chapter] = []
+        let removeDownloads = settings.aidoku.removesAfterMarkedAsRead
         for chapter in chapters {
             if readChapters.insert(chapter.id).inserted { newlyRead.append(chapter) }
+            if removeDownloads,
+               settings.aidoku.allowsDeletingBookmarkedChapters || !isBookmarked(chapter) {
+                downloads.remove(key: chapter.id)
+            }
             settleUpdate(for: chapter, mangaID: manga.id)
         }
         if !newlyRead.isEmpty {
@@ -1730,6 +1767,8 @@ final class AppStore {
         var readingTime: [String: Double]? = nil
         /// Optional so a backup written before tracking existed still restores.
         var trackerLinks: [String: TrackerLink]? = nil
+        /// Optional so a backup written before chapter bookmarks still restores.
+        var bookmarkedChapters: Set<String>? = nil
     }
 
     enum BackupError: LocalizedError {
@@ -1778,7 +1817,8 @@ final class AppStore {
             history: history,
             categories: categories,
             readingTime: readingTime.days.isEmpty ? nil : readingTime.days,
-            trackerLinks: trackerLinks.isEmpty ? nil : trackerLinks
+            trackerLinks: trackerLinks.isEmpty ? nil : trackerLinks,
+            bookmarkedChapters: bookmarkedChapters.isEmpty ? nil : bookmarkedChapters
         )
     }
 
@@ -1827,6 +1867,7 @@ final class AppStore {
         if !settings.aidoku.autoBackupChapters {
             snapshot.progress = [:]
             snapshot.readChapters = []
+            snapshot.bookmarkedChapters = []
         }
         if !settings.aidoku.autoBackupTracking { snapshot.trackerLinks = nil }
         if !settings.aidoku.autoBackupHistory { snapshot.history = [] }
@@ -1916,6 +1957,7 @@ final class AppStore {
         library = backup.library
         progress = backup.progress
         readChapters = backup.readChapters
+        bookmarkedChapters = backup.bookmarkedChapters ?? []
         settings = backup.settings
         history = backup.history
         sanitizeHistory()
@@ -1965,6 +2007,8 @@ final class AppStore {
         var readingTime: [String: Double]? = nil
         var trackerLinks: [String: TrackerLink]? = nil
         var lastOpenedTab: AppTab? = nil
+        /// Optional so a state file written before chapter bookmarks still loads.
+        var bookmarkedChapters: Set<String>? = nil
     }
 
     /// The tab the app opens with: the chosen default when it is shown, else the last tab
@@ -2025,7 +2069,8 @@ final class AppStore {
             categories: categories.isEmpty ? nil : categories,
             readingTime: readingTime.days.isEmpty ? nil : readingTime.days,
             trackerLinks: trackerLinks.isEmpty ? nil : trackerLinks,
-            lastOpenedTab: selectedTab
+            lastOpenedTab: selectedTab,
+            bookmarkedChapters: bookmarkedChapters.isEmpty ? nil : bookmarkedChapters
         )
 
         saveCondition.lock()
@@ -2104,6 +2149,9 @@ final class AppStore {
             updates[id] = nil
         }
         readChapters = readChapters.filter { chapterID in
+            !ids.contains { chapterID.hasPrefix($0 + "|") }
+        }
+        bookmarkedChapters = bookmarkedChapters.filter { chapterID in
             !ids.contains { chapterID.hasPrefix($0 + "|") }
         }
         history.removeAll { ids.contains($0.manga.id) }

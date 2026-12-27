@@ -28,7 +28,18 @@ final class WebChallenge {
         let box = OutcomeBox()
         let done = DispatchSemaphore(value: 0)
         Task { @MainActor in
-            let quick = await WebChallengePage.open(address: address, userAgent: userAgent, timeout: WebChallenge.quietTimeout)
+            WebCookieStore.shared.removeClearance(for: address)
+            let all: [HTTPCookie] = await withCheckedContinuation { continuation in
+                WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+                    continuation.resume(returning: cookies)
+                }
+            }
+            for cookie in all where cookie.name == "cf_clearance" || cookie.name.hasSuffix("anubis-auth") {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    WKWebsiteDataStore.default().httpCookieStore.delete(cookie) { continuation.resume() }
+                }
+            }
+            let quick = await WebChallengePage.open(address: address, userAgent: userAgent, timeout: WebChallenge.quietTimeout)?.result
             if let quick, !quick.isChallenge {
                 box.result = quick
             } else {
@@ -39,10 +50,68 @@ final class WebChallenge {
         done.wait()
         return box.result
     }
+
+    /// Performs a request inside a real WKWebView after its browser check is past. Cloudflare
+    /// may keep refusing URLSession's TLS fingerprint even with the clearance cookie, while a
+    /// fetch from the page itself goes through with the browser's own connection and cookies.
+    func fetch(
+        url: String,
+        userAgent: String,
+        method: String,
+        headers: [String: String],
+        body: Data?
+    ) -> WebChallengeFetched? {
+        guard let address = URL(string: url) else { return nil }
+        let request = WebChallengeFetchRequest(
+            url: url,
+            method: method,
+            headers: headers,
+            body: body
+        )
+        let box = FetchedBox()
+        let done = DispatchSemaphore(value: 0)
+        Task { @MainActor in
+            var opened = await WebChallengePage.open(
+                address: address,
+                userAgent: userAgent,
+                timeout: WebChallenge.quietTimeout,
+                fetch: request
+            )
+            if opened?.fetched == nil, opened?.result.isChallenge != false {
+                _ = await WebChallengePrompt.shared.ask(address: address, userAgent: userAgent)
+                opened = await WebChallengePage.open(
+                    address: address,
+                    userAgent: userAgent,
+                    timeout: WebChallenge.quietTimeout,
+                    fetch: request
+                )
+            }
+            box.result = opened?.fetched
+            done.signal()
+        }
+        done.wait()
+        return box.result
+    }
+}
+
+private struct WebChallengeFetchRequest {
+    var url: String
+    var method: String
+    var headers: [String: String]
+    var body: Data?
+}
+
+private struct WebChallengeOpened {
+    var result: WebChallengeResult
+    var fetched: WebChallengeFetched?
 }
 
 private final class OutcomeBox: @unchecked Sendable {
     var result: WebChallengeResult?
+}
+
+private final class FetchedBox: @unchecked Sendable {
+    var result: WebChallengeFetched?
 }
 
 /// One page, loaded for real in WebKit.
@@ -54,7 +123,12 @@ private final class WebChallengePage: NSObject, WKNavigationDelegate, WKUIDelega
         self.webView = webView
     }
 
-    static func open(address: URL, userAgent: String, timeout: TimeInterval = 30) async -> WebChallengeResult? {
+    static func open(
+        address: URL,
+        userAgent: String,
+        timeout: TimeInterval = 30,
+        fetch: WebChallengeFetchRequest? = nil
+    ) async -> WebChallengeOpened? {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = WKWebsiteDataStore.default()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
@@ -86,17 +160,85 @@ private final class WebChallengePage: NSObject, WKNavigationDelegate, WKUIDelega
         webView.load(URLRequest(url: address))
 
         let past = await page.waitUntilPast(host: address.host ?? "", deadline: Date().addingTimeInterval(timeout))
+        var fetched: WebChallengeFetched?
+        if let fetch, past {
+            fetched = await page.performFetch(fetch)
+        }
         let html = (await page.evaluate("document.documentElement.outerHTML")) as? String ?? ""
         let title = (await page.evaluate("document.title")) as? String ?? ""
         let cookies = await page.cookies()
         webView.stopLoading()
 
         guard past || !html.isEmpty else { return nil }
-        return WebChallengeResult(
+        let result = WebChallengeResult(
             html: html,
             title: title,
             finalURL: webView.url?.absoluteString ?? address.absoluteString,
             cookies: cookies
+        )
+        return WebChallengeOpened(result: result, fetched: fetched)
+    }
+
+    /// Runs a fetch in the page's own JavaScript world: same origin, same cookies, same
+    /// network stack the site just accepted.
+    func performFetch(_ request: WebChallengeFetchRequest) async -> WebChallengeFetched? {
+        let script = """
+        const options = {
+            method: fetchMethod,
+            headers: fetchHeaders,
+            credentials: 'include',
+            redirect: 'follow'
+        };
+        if (fetchBodyBase64) {
+            const binary = atob(fetchBodyBase64);
+            const bytes = new Uint8Array(binary.length);
+            for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+            options.body = bytes;
+        }
+        const response = await fetch(fetchUrl, options);
+        const buffer = await response.arrayBuffer();
+        const data = new Uint8Array(buffer);
+        let binary = '';
+        const chunk = 0x8000;
+        for (let index = 0; index < data.length; index += chunk) {
+            binary += String.fromCharCode.apply(null, data.subarray(index, index + chunk));
+        }
+        const headerList = [];
+        response.headers.forEach(function (value, key) { headerList.push([key, value]); });
+        return {
+            status: response.status,
+            url: response.url,
+            headers: headerList,
+            body: binary ? btoa(binary) : ''
+        };
+        """
+        let arguments: [String: Any] = [
+            "fetchUrl": request.url,
+            "fetchMethod": request.method,
+            "fetchHeaders": request.headers,
+            "fetchBodyBase64": request.body?.base64EncodedString() ?? "",
+        ]
+        let value: Any? = await withCheckedContinuation { continuation in
+            webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .page) { result in
+                switch result {
+                case .success(let value): continuation.resume(returning: value)
+                case .failure: continuation.resume(returning: nil)
+                }
+            }
+        }
+        guard let dictionary = value as? [String: Any],
+              let status = dictionary["status"] as? Int
+        else { return nil }
+        let headers = (dictionary["headers"] as? [[Any]] ?? []).compactMap { pair -> (String, String)? in
+            guard pair.count >= 2, let key = pair[0] as? String, let value = pair[1] as? String else { return nil }
+            return (key, value)
+        }
+        let encoded = dictionary["body"] as? String ?? ""
+        return WebChallengeFetched(
+            code: status,
+            headers: headers,
+            body: Data(base64Encoded: encoded) ?? Data(),
+            url: dictionary["url"] as? String ?? request.url
         )
     }
 

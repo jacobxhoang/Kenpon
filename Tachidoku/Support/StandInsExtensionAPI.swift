@@ -91,14 +91,15 @@ extension VirtualMachine {
         _ name: String,
         _ descriptor: String,
         _ arguments: [RuntimeValue] = []
-    ) -> RuntimeValue? {
+    ) throws -> RuntimeValue? {
         guard responds(to: name, descriptor: descriptor, on: source) else { return nil }
-        return try? call(method: name, descriptor: descriptor, on: source, arguments: arguments).value
+        return try call(method: name, descriptor: descriptor, on: source, arguments: arguments).value
     }
 
     func extensionString(_ source: UInt32, _ name: String, _ descriptor: String) -> String? {
-        guard case .object(let handle)? = extensionCall(source, name, descriptor) else { return nil }
-        return string(at: handle)
+        guard case .object(let handle) = try? extensionCall(source, name, descriptor),
+              let text = string(at: handle) else { return nil }
+        return text
     }
 
     /// Runs an OkHttp call for a source: its own client when it has one (KeiSource configures
@@ -656,7 +657,7 @@ extension VirtualMachine {
         }
         register("\(owner).getMangaUrl(Leu/kanade/tachiyomi/source/model/SManga;)Ljava/lang/String;") { vm, args in
             let source = vm.handle(args, 0)
-            if let request = vm.extensionCall(source, "mangaDetailsRequest", "(Leu/kanade/tachiyomi/source/model/SManga;)Lokhttp3/Request;", [.object(vm.handle(args, 1))]),
+            if let request = try vm.extensionCall(source, "mangaDetailsRequest", "(Leu/kanade/tachiyomi/source/model/SManga;)Lokhttp3/Request;", [.object(vm.handle(args, 1))]),
                case .object(let requestHandle) = request,
                let payload = vm.payload(at: requestHandle, as: NativeRequest.self) {
                 return .object(vm.stringHandle(payload.url.string))
@@ -666,7 +667,7 @@ extension VirtualMachine {
         }
         register("\(owner).getChapterUrl(Leu/kanade/tachiyomi/source/model/SChapter;)Ljava/lang/String;") { vm, args in
             let source = vm.handle(args, 0)
-            if let request = vm.extensionCall(source, "pageListRequest", "(Leu/kanade/tachiyomi/source/model/SChapter;)Lokhttp3/Request;", [.object(vm.handle(args, 1))]),
+            if let request = try vm.extensionCall(source, "pageListRequest", "(Leu/kanade/tachiyomi/source/model/SChapter;)Lokhttp3/Request;", [.object(vm.handle(args, 1))]),
                case .object(let requestHandle) = request,
                let payload = vm.payload(at: requestHandle, as: NativeRequest.self) {
                 return .object(vm.stringHandle(payload.url.string))
@@ -678,7 +679,7 @@ extension VirtualMachine {
         register("\(owner).getPopularManga(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;") { vm, args in
             let source = vm.handle(args, 0)
             let page = vm.int(args, 1)
-            if let request = vm.extensionCall(source, "popularMangaRequest", "(I)Lokhttp3/Request;", [.int(page)]),
+            if let request = try vm.extensionCall(source, "popularMangaRequest", "(I)Lokhttp3/Request;", [.int(page)]),
                case .object(let requestHandle) = request {
                 let response = try vm.executeSourceRequest(source, request: requestHandle)
                 defer { vm.closeResponse(response) }
@@ -692,7 +693,7 @@ extension VirtualMachine {
         register("\(owner).getLatestUpdates(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;") { vm, args in
             let source = vm.handle(args, 0)
             let page = vm.int(args, 1)
-            if let request = vm.extensionCall(source, "latestUpdatesRequest", "(I)Lokhttp3/Request;", [.int(page)]),
+            if let request = try vm.extensionCall(source, "latestUpdatesRequest", "(I)Lokhttp3/Request;", [.int(page)]),
                case .object(let requestHandle) = request {
                 let response = try vm.executeSourceRequest(source, request: requestHandle)
                 defer { vm.closeResponse(response) }
@@ -708,7 +709,7 @@ extension VirtualMachine {
             let page = vm.int(args, 1)
             let query = vm.handle(args, 2)
             let filters = vm.handle(args, 3)
-            if let request = vm.extensionCall(
+            if let request = try vm.extensionCall(
                 source,
                 "searchMangaRequest",
                 "(ILjava/lang/String;Leu/kanade/tachiyomi/source/model/FilterList;)Lokhttp3/Request;",
@@ -737,7 +738,7 @@ extension VirtualMachine {
             var details = input
             var chapters = existing
             if fetchDetails {
-                if let request = vm.extensionCall(source, "mangaDetailsRequest", "(Leu/kanade/tachiyomi/source/model/SManga;)Lokhttp3/Request;", [.object(input)]),
+                if let request = try vm.extensionCall(source, "mangaDetailsRequest", "(Leu/kanade/tachiyomi/source/model/SManga;)Lokhttp3/Request;", [.object(input)]),
                    case .object(let requestHandle) = request {
                     let response = try vm.executeSourceRequest(source, request: requestHandle)
                     defer { vm.closeResponse(response) }
@@ -761,7 +762,7 @@ extension VirtualMachine {
                 }
             }
             if fetchChapters {
-                if let request = vm.extensionCall(source, "chapterListRequest", "(Leu/kanade/tachiyomi/source/model/SManga;)Lokhttp3/Request;", [.object(input)]),
+                if let request = try vm.extensionCall(source, "chapterListRequest", "(Leu/kanade/tachiyomi/source/model/SManga;)Lokhttp3/Request;", [.object(input)]),
                    case .object(let requestHandle) = request {
                     let response = try vm.executeSourceRequest(source, request: requestHandle)
                     defer { vm.closeResponse(response) }
@@ -792,7 +793,7 @@ extension VirtualMachine {
         register("\(owner).getPageList(Leu/kanade/tachiyomi/source/model/SChapter;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;") { vm, args in
             let source = vm.handle(args, 0)
             let chapter = vm.handle(args, 1)
-            if let request = vm.extensionCall(source, "pageListRequest", "(Leu/kanade/tachiyomi/source/model/SChapter;)Lokhttp3/Request;", [.object(chapter)]),
+            if let request = try vm.extensionCall(source, "pageListRequest", "(Leu/kanade/tachiyomi/source/model/SChapter;)Lokhttp3/Request;", [.object(chapter)]),
                case .object(let requestHandle) = request {
                 let response = try vm.executeSourceRequest(source, request: requestHandle)
                 defer { vm.closeResponse(response) }
@@ -829,7 +830,7 @@ extension VirtualMachine {
             if let fetched = try vm.rxFetchOne(source, method: "fetchImageUrl", arguments: [.object(page)]) {
                 return fetched
             }
-            if let request = vm.extensionCall(source, "imageUrlRequest", "(Leu/kanade/tachiyomi/source/model/Page;)Lokhttp3/Request;", [.object(page)]),
+            if let request = try vm.extensionCall(source, "imageUrlRequest", "(Leu/kanade/tachiyomi/source/model/Page;)Lokhttp3/Request;", [.object(page)]),
                case .object(let requestHandle) = request {
                 let response = try vm.executeSourceRequest(source, request: requestHandle)
                 defer { vm.closeResponse(response) }
@@ -896,7 +897,7 @@ extension VirtualMachine {
             let elements = select(vm, document: document, selector: selector)
             var items: [UInt32] = []
             for element in elements {
-                if let item = vm.extensionCall(source, elementMethod, "(Lorg/jsoup/nodes/Element;)Leu/kanade/tachiyomi/source/model/SManga;", [.object(element)]),
+                if let item = try vm.extensionCall(source, elementMethod, "(Lorg/jsoup/nodes/Element;)Leu/kanade/tachiyomi/source/model/SManga;", [.object(element)]),
                    case .object(let handle) = item, handle != 0 {
                     items.append(handle)
                 }
@@ -946,7 +947,7 @@ extension VirtualMachine {
             let elements = select(vm, document: document, selector: selector)
             var items: [UInt32] = []
             for element in elements {
-                if let item = vm.extensionCall(source, "chapterFromElement", "(Lorg/jsoup/nodes/Element;)Leu/kanade/tachiyomi/source/model/SChapter;", [.object(element)]),
+                if let item = try vm.extensionCall(source, "chapterFromElement", "(Lorg/jsoup/nodes/Element;)Leu/kanade/tachiyomi/source/model/SChapter;", [.object(element)]),
                    case .object(let handle) = item, handle != 0 {
                     items.append(handle)
                 }
@@ -968,7 +969,7 @@ extension VirtualMachine {
             var pages: [UInt32] = []
             for (index, element) in elements.enumerated() {
                 if vm.responds(to: "pageFromElement", descriptor: "(Lorg/jsoup/nodes/Element;)Leu/kanade/tachiyomi/source/model/Page;", on: source),
-                   let created = vm.extensionCall(source, "pageFromElement", "(Lorg/jsoup/nodes/Element;)Leu/kanade/tachiyomi/source/model/Page;", [.object(element)]),
+                   let created = try vm.extensionCall(source, "pageFromElement", "(Lorg/jsoup/nodes/Element;)Leu/kanade/tachiyomi/source/model/Page;", [.object(element)]),
                    case .object(let handle) = created, handle != 0 {
                     pages.append(handle)
                     continue

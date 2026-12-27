@@ -844,10 +844,10 @@ extension VirtualMachine {
             return .int(changed ? 1 : 0)
         }
         register("\(collections).removeAll(\(collection)\(iterable))Z") { vm, args in
-            let removal = Set(vm.broadItems(args, 1))
+            let removal = vm.broadItems(args, 1)
             if let list = vm.payload(at: vm.handle(args, 0), as: NativeList.self) {
                 let before = list.items.count
-                list.items.removeAll { removal.contains($0) }
+                list.items.removeAll { item in removal.contains { vm.javaObjectsEqual($0, item) } }
                 return .int(list.items.count != before ? 1 : 0)
             }
             return .int(0)
@@ -958,7 +958,7 @@ extension VirtualMachine {
                 if case .array(let array)? = vm.object(at: vm.handle(args, 0)) {
                     for pairHandle in array.words {
                         if let pair = vm.payload(at: pairHandle, as: NativePair.self) {
-                            result.entries[vm.mapKey(pair.first)] = pair.second
+                            vm.setMapEntry(result, key: pair.first, value: pair.second)
                         }
                     }
                 }
@@ -969,7 +969,7 @@ extension VirtualMachine {
             let result = vm.payload(at: vm.handle(args, 1), as: NativeMap.self) ?? NativeMap()
             for pairHandle in vm.broadItems(args, 0) {
                 if let pair = vm.payload(at: pairHandle, as: NativePair.self) {
-                    result.entries[vm.mapKey(pair.first)] = pair.second
+                    vm.setMapEntry(result, key: pair.first, value: pair.second)
                 }
             }
             return .object(vm.allocateForeign("java.util.LinkedHashMap", result))
@@ -979,7 +979,7 @@ extension VirtualMachine {
             if case .array(let array)? = vm.object(at: vm.handle(args, 0)) {
                 for pairHandle in array.words {
                     if let pair = vm.payload(at: pairHandle, as: NativePair.self) {
-                        result.entries[vm.mapKey(pair.first)] = pair.second
+                        vm.setMapEntry(result, key: pair.first, value: pair.second)
                     }
                 }
             }
@@ -989,9 +989,9 @@ extension VirtualMachine {
             let target = try vm.map(args, 0, "putAll")
             for entry in vm.broadItems(args, 1) {
                 if let entryMap = vm.payload(at: entry, as: NativeMapEntry.self) {
-                    target.entries[vm.mapKey(entryMap.key)] = entryMap.value
+                    vm.setMapEntry(target, key: entryMap.key, value: entryMap.value)
                 } else if let pair = vm.payload(at: entry, as: NativePair.self) {
-                    target.entries[vm.mapKey(pair.first)] = pair.second
+                    vm.setMapEntry(target, key: pair.first, value: pair.second)
                 }
             }
             return .void
@@ -1200,7 +1200,7 @@ extension VirtualMachine {
         for owner in ["kotlin.jvm.internal.MutablePropertyReference1Impl", "kotlin.jvm.internal.PropertyReference2Impl", "kotlin.jvm.internal.MutablePropertyReference2Impl"] {
             register("\(owner).<init>(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V") { vm, args in
                 guard vm.handle(args, 0) != 0 else { throw InterpreterError.nullReference("\(owner).<init>") }
-                vm.foreign[vm.handle(args, 0)] = NSNull()
+                vm.foreign[vm.handle(args, 0)] = NativePropertyRefName(vm.text(args, 2))
                 return .void
             }
         }

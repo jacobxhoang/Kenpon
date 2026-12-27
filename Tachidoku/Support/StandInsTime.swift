@@ -1827,6 +1827,48 @@ extension VirtualMachine {
         return Int32(calendar.ordinality(of: .day, in: .year, for: date) ?? 1)
     }
 
+    func chronoFieldValue(_ value: NativeTemporal, field: String) -> Int64? {
+        let fields = value.readableFields
+        let hour = fields.hour, minute = fields.minute, second = fields.second, nanos = fields.nanos
+        let secondOfDay = Int64(hour * 3600 + minute * 60 + second)
+        switch field {
+        case "NANO_OF_SECOND": return Int64(nanos)
+        case "NANO_OF_DAY": return secondOfDay * 1_000_000_000 + Int64(nanos)
+        case "MICRO_OF_SECOND": return Int64(nanos / 1_000)
+        case "MICRO_OF_DAY": return secondOfDay * 1_000_000 + Int64(nanos / 1_000)
+        case "MILLI_OF_SECOND": return Int64(nanos / 1_000_000)
+        case "MILLI_OF_DAY": return secondOfDay * 1_000 + Int64(nanos / 1_000_000)
+        case "SECOND_OF_MINUTE": return Int64(second)
+        case "SECOND_OF_DAY": return secondOfDay
+        case "MINUTE_OF_HOUR": return Int64(minute)
+        case "MINUTE_OF_DAY": return Int64(hour * 60 + minute)
+        case "HOUR_OF_AMPM": return Int64(hour % 12)
+        case "CLOCK_HOUR_OF_AMPM": return Int64(hour % 12 == 0 ? 12 : hour % 12)
+        case "HOUR_OF_DAY": return Int64(hour)
+        case "CLOCK_HOUR_OF_DAY": return Int64(hour == 0 ? 24 : hour)
+        case "AMPM_OF_DAY": return Int64(hour / 12)
+        case "DAY_OF_WEEK": return Int64((weekday(fields) + 5) % 7 + 1)
+        case "DAY_OF_MONTH": return Int64(fields.day)
+        case "DAY_OF_YEAR": return Int64(dayOfYear(fields))
+        case "EPOCH_DAY": return Int64((Double(value.millis) / 86_400_000).rounded(.down))
+        case "ALIGNED_DAY_OF_WEEK_IN_MONTH": return Int64((fields.day - 1) % 7 + 1)
+        case "ALIGNED_DAY_OF_WEEK_IN_YEAR": return Int64((Int(dayOfYear(fields)) - 1) % 7 + 1)
+        case "ALIGNED_WEEK_OF_MONTH": return Int64((fields.day - 1) / 7 + 1)
+        case "ALIGNED_WEEK_OF_YEAR": return Int64((Int(dayOfYear(fields)) - 1) / 7 + 1)
+        case "MONTH_OF_YEAR": return Int64(fields.month)
+        case "PROLEPTIC_MONTH": return Int64(fields.year) * 12 + Int64(fields.month) - 1
+        case "YEAR_OF_ERA": return Int64(fields.year <= 0 ? 1 - fields.year : fields.year)
+        case "YEAR": return Int64(fields.year)
+        case "ERA": return fields.year <= 0 ? 0 : 1
+        case "INSTANT_SECONDS": return Int64((Double(value.millis) / 1_000).rounded(.down))
+        case "OFFSET_SECONDS":
+            if value.kind == .zoned { return Int64(value.zonedOffsetSeconds) }
+            if value.kind == .offsetDateTime { return Int64(value.offsetSeconds) }
+            return 0
+        default: return nil
+        }
+    }
+
     func sameTemporal(_ left: NativeTemporal, _ right: NativeTemporal) -> Bool {
         if left.kind == .instant || right.kind == .instant { return left.millis == right.millis }
         return left.kind == right.kind && left.fields == right.fields && left.zone?.identifier == right.zone?.identifier
@@ -1851,6 +1893,9 @@ extension VirtualMachine {
         }
         if let left = payload(at: lhs, as: NativeKClass.self), let right = payload(at: rhs, as: NativeKClass.self) {
             return left.name == right.name
+        }
+        if let left = payload(at: lhs, as: NativeJson.self), let right = payload(at: rhs, as: NativeJson.self) {
+            return left.sameValue(as: right, vm: self)
         }
         if let left = payload(at: lhs, as: NativePair.self), let right = payload(at: rhs, as: NativePair.self) {
             return sameInstance(left.first, right.first) && sameInstance(left.second, right.second)
@@ -2116,6 +2161,15 @@ extension VirtualMachine {
 
     private func registerStdTemporal(_ owner: String, parameters: [String]) {
         registerComparisons(owner, parameters + ["Ljava/lang/Object;"])
+        for name in ["get", "getLong"] {
+            let descriptor = name == "get" ? "(Ljava/time/temporal/TemporalField;)I" : "(Ljava/time/temporal/TemporalField;)J"
+            register("\(owner).\(name)\(descriptor)") { vm, args in
+                let value = try vm.temporal(args, 0, "\(owner).\(name)")
+                let field = vm.payload(at: vm.handle(args, 1), as: NativeEnum.self)?.name ?? ""
+                let result = vm.chronoFieldValue(value, field: field) ?? 0
+                return name == "get" ? .int(Int32(truncatingIfNeeded: result)) : .long(result)
+            }
+        }
         register("\(owner).toString()Ljava/lang/String;") { vm, args in
             .object(vm.stringHandle(vm.defaultTemporalText(try vm.temporal(args, 0, "\(owner).toString"))))
         }
@@ -2222,6 +2276,94 @@ extension VirtualMachine {
             }
             return moved
         }
+        register("\(owner).truncatedTo(Ljava/time/temporal/TemporalUnit;)\(returnType)") { vm, args in
+            let value = try vm.temporal(args, 0, "\(owner).truncatedTo")
+            let unit = vm.enumName(vm.handle(args, 1)) ?? "NANOS"
+            return vm.truncatedTemporal(value, unit: unit)
+        }
+    }
+
+    func truncatedTemporal(_ value: NativeTemporal, unit: String) -> RuntimeValue {
+        var fields = value.fields
+        var millis = value.millis
+        switch unit {
+        case "NANOS":
+            break
+        case "MICROS":
+            fields.nanos = fields.nanos / 1_000 * 1_000
+            millis = millis / 1_000 * 1_000
+        case "MILLIS":
+            fields.nanos = fields.nanos / 1_000_000 * 1_000_000
+        case "SECONDS":
+            fields.nanos = 0
+        case "MINUTES":
+            fields.second = 0
+            fields.nanos = 0
+        case "HOURS":
+            fields.minute = 0
+            fields.second = 0
+            fields.nanos = 0
+        case "HALF_DAYS":
+            fields.hour = fields.hour < 12 ? 0 : 12
+            fields.minute = 0
+            fields.second = 0
+            fields.nanos = 0
+        case "DAYS":
+            fields.hour = 0
+            fields.minute = 0
+            fields.second = 0
+            fields.nanos = 0
+        case "WEEKS":
+            fields = TimeMath.fields(fromMillis: value.millis, offsetSeconds: value.zonedOffsetSeconds)
+            fields.day -= (calendarWeekday(fields) + 6) % 7
+            fields.hour = 0
+            fields.minute = 0
+            fields.second = 0
+            fields.nanos = 0
+        case "MONTHS":
+            fields.day = 1
+            fields.hour = 0
+            fields.minute = 0
+            fields.second = 0
+            fields.nanos = 0
+        case "YEARS":
+            fields.month = 1
+            fields.day = 1
+            fields.hour = 0
+            fields.minute = 0
+            fields.second = 0
+            fields.nanos = 0
+        default:
+            // Decades, centuries and millennia truncate to the start of the era along with years.
+            fields.month = 1
+            fields.day = 1
+            fields.hour = 0
+            fields.minute = 0
+            fields.second = 0
+            fields.nanos = 0
+        }
+        switch value.kind {
+        case .instant:
+            let rounded = (millis / 1_000) * 1_000
+            return .object(temporalHandle(.instant, fields, epochMillis: rounded))
+        case .date:
+            return .object(temporalHandle(.date, fields))
+        case .time:
+            return .object(temporalHandle(.time, fields))
+        case .dateTime:
+            return .object(temporalHandle(.dateTime, fields))
+        case .zoned:
+            return .object(temporalHandle(.zoned, fields, zone: value.zone, offsetSeconds: value.zonedOffsetSeconds))
+        case .offsetDateTime:
+            return .object(temporalHandle(.offsetDateTime, fields, zone: value.zone, offsetSeconds: value.offsetSeconds))
+        }
+    }
+
+    private func calendarWeekday(_ fields: TimeFields) -> Int {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? TimeZone.current
+        let date = TimeMath.date(from: fields, calendar: calendar)
+        return max(calendar.component(.weekday, from: date) - 1, 0)
     }
 
     // MARK: LocalDate
@@ -2934,6 +3076,15 @@ extension VirtualMachine {
             let left = vm.payload(at: vm.handle(args, 0), as: NativeTimeDuration.self)?.nanos ?? 0
             let right = vm.payload(at: vm.handle(args, 1), as: NativeTimeDuration.self)?.nanos ?? 0
             return .object(vm.allocateForeign(owner, NativeTimeDuration(nanos: left - right)))
+        }
+        register("\(owner).multipliedBy(J)\(type)") { vm, args in
+            let value = vm.payload(at: vm.handle(args, 0), as: NativeTimeDuration.self)?.nanos ?? 0
+            return .object(vm.allocateForeign(owner, NativeTimeDuration(nanos: value &* vm.long(args, 1))))
+        }
+        register("\(owner).dividedBy(J)\(type)") { vm, args in
+            let value = vm.payload(at: vm.handle(args, 0), as: NativeTimeDuration.self)?.nanos ?? 0
+            let divisor = max(vm.long(args, 1), 1)
+            return .object(vm.allocateForeign(owner, NativeTimeDuration(nanos: value / divisor)))
         }
         register("\(owner).toString()Ljava/lang/String;") { vm, args in
             let nanos = vm.payload(at: vm.handle(args, 0), as: NativeTimeDuration.self)?.nanos ?? 0

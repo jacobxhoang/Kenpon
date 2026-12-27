@@ -39,14 +39,16 @@ struct WebPageEvent {
 protocol LiveWebPage: AnyObject {
     /// Loads markup the extension built, based at an address, with the interfaces it wants.
     func loadHTML(_ html: String, base: String, userAgent: String, interfaces: [String])
-    /// Loads an address for real.
-    func loadAddress(_ address: String, userAgent: String, interfaces: [String])
+    /// Loads an address for real, with any headers the extension attached.
+    func loadAddress(_ address: String, userAgent: String, interfaces: [String], headers: [String: String])
     /// Runs a script in the page and answers as Android's evaluateJavascript does: the value
     /// as JSON text, `null` when it threw.
     func evaluate(_ script: String) -> String
     /// The page's title and markup, for the reads extensions do after a load.
     func title() -> String
     func html() -> String
+    /// The cookies the page currently holds, so the app's requests see a sign-in or check.
+    func cookies() -> [StoredCookie]
     /// The events the page has sent since the last call, oldest first.
     func drainEvents() -> [WebPageEvent]
     /// Waits for the page to settle: loading done and quiet, or the time is up.

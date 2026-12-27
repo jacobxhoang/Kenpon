@@ -66,7 +66,8 @@ class CloudflareInterceptor(
         fun isChallenge(response: Response): Boolean {
             if (response.header("cf-mitigated").equals("challenge", ignoreCase = true)) return true
             if (isProofOfWork(response)) return true
-            if (response.code !in CHALLENGE_CODES || response.header("Server") !in SERVER_CHECK) return false
+            val server = response.header("Server")?.lowercase()
+            if (response.code !in CHALLENGE_CODES || server !in SERVER_CHECK) return false
             val page = runCatching { response.peekBody(PEEK).string() }.getOrDefault("")
             return CHALLENGE_MARKERS.any { it in page }
         }

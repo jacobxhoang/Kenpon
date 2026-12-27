@@ -15,8 +15,8 @@ The first frame draws at once from the defaults: nothing is read on the launch t
   and put in place when they arrive. The shelf holds its cover placeholders until the state
   arrives; its sort runs off the main thread as well. The state and host cache are mapped rather
   than copied into memory first, and a scheduled backup is encoded off the main thread too.
-- **Built-in extension catalogue** (`ExtensionRepositories`): `index.pb` (1,743 entries) is parsed
-  in a detached task when the store is made; `loadBuiltIn()` puts it in place when the Extensions
+- **Built-in extension catalogue** (`ExtensionRepositories`): `index.pb` (about 1,800 entries)
+  is parsed in a detached task when the store is made; `loadBuiltIn()` puts it in place when the Extensions
   or a repository screen opens. A screen that lists it waits for that parse rather than
   fetching the index again.
 - **Script sources** (`AppStore.reloadScriptedSources`): the JavaScript context is built on the
@@ -137,6 +137,24 @@ Each page is one image, and for extension sources one call through the host:
   carry the source's headers (Referer, user agent) first; a site that still refuses is asked
   through the extension's own client, which marks the request as a cover (`no-store`) so
   Keiyoushi sources send their image headers, and writes straight into the app's image cache.
+
+## Networking, cookies and bot checks
+
+- **One cookie jar** (`WebCookieStore`, `StandInsOkHttp`): cookies set by responses and
+  redirects are kept in memory and persisted to `Cookies/web.json`; requests merge stored
+  cookies with any explicit header and send one cookie per name. Cookies earned in the in-app
+  browser or an interactive check are imported into both the interpreter and the host.
+- **WebKit off the worker thread** (`WebCookieStore.syncFromWebKitIfNeeded`,
+  `ExtensionStore.allWebViewCookies`): `WKWebsiteDataStore` reads and deletes are dispatched
+  to the main thread while extension calls run on worker threads.
+- **Bot checks** (`WebChallenge`, `WebChallengePage`): stale clearance cookies are cleared
+  before solving, the hidden WKWebView is reused for a page-level `fetch` when URLSession's
+  TLS fingerprint is still refused, and in-page fetches return status, headers and body
+  without another network stack. Transient HTTP/network failures in extension requests are
+  retried once before a challenge flow starts.
+- **List hygiene** (`ExtensionStore.loadIfNeeded`, `ExtensionRepositories.loadSaved`):
+  installed packages and saved repositories are deduplicated when read from disk, so SwiftUI
+  lists never receive duplicate row identifiers.
 
 ## Extensions
 

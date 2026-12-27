@@ -27,6 +27,7 @@ struct GeneralSettingsView: View {
 
     var body: some View {
         Form {
+            Group {
             Section {
                 NavigationLink {
                     CustomizeTabsView()
@@ -51,7 +52,10 @@ struct GeneralSettingsView: View {
             } footer: {
                 Text("Choose which tabs appear, their order, and the tab the app opens on.")
             }
+            }
+            .themedListRow()
         }
+        .themedScreenBackground()
         .navigationTitle("General")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: store.settings) { store.save() }
@@ -81,6 +85,8 @@ private struct DefaultTabChooser: View {
     let onSelect: (DefaultTab) -> Void
     let onCancel: () -> Void
 
+    @Environment(\.appTheme) private var theme
+
     var body: some View {
         VStack(spacing: 0) {
             Text("Default Tab")
@@ -97,7 +103,7 @@ private struct DefaultTabChooser: View {
                             HStack(spacing: 14) {
                                 Image(systemName: option == selection ? "largecircle.fill.circle" : "circle")
                                     .font(.title3)
-                                    .foregroundStyle(option == selection ? Color.accentColor : Color.secondary)
+                                    .foregroundStyle(option == selection ? theme.primary : Color.secondary)
                                     .accessibilityHidden(true)
                                 Text(option.title)
                                     .foregroundStyle(.primary)
@@ -134,6 +140,7 @@ private struct DefaultTabChooser: View {
 
 struct CustomizeTabsView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.appTheme) private var theme
 
     private var enabledTabs: [AppTab] {
         AppTab.normalized(store.settings.tabs)
@@ -149,6 +156,7 @@ struct CustomizeTabsView: View {
     var body: some View {
         @Bindable var store = store
         List {
+            Group {
             Section {
                 TabBarPreview(tabs: enabledTabs, showsLabels: store.settings.showsTabLabels)
                     .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
@@ -193,9 +201,12 @@ struct CustomizeTabsView: View {
                     Text("At least one tab stays in the bar.")
                 }
             }
+            }
+            .themedListRow()
         }
         .environment(\.editMode, .constant(.active))
         .listStyle(.insetGrouped)
+        .themedScreenBackground()
         .navigationTitle("Customize Tabs")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -213,7 +224,7 @@ struct CustomizeTabsView: View {
             HStack(spacing: 14) {
                 Image(systemName: enabled ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
-                    .foregroundStyle(enabled ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(enabled ? theme.primary : Color.secondary)
                     .accessibilityHidden(true)
                 Text(tab.title)
                     .foregroundStyle(.primary)

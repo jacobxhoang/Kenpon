@@ -208,6 +208,7 @@ struct LibraryView: View {
                     updates
                 }
             }
+            .themedScreenBackground()
             .sheet(isPresented: $showsBrowse) {
                 BrowseView(showsCloseButton: true)
             }
@@ -445,6 +446,7 @@ struct LibraryView: View {
             List {
                 ForEach(entries) { entry in
                     libraryRow(entry)
+                        .themedListRow()
                 }
             }
             .listStyle(.plain)
@@ -688,6 +690,7 @@ struct LibraryView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .themedListRow()
                 }
 
                 ForEach(updatedEntries) { entry in
@@ -703,6 +706,7 @@ struct LibraryView: View {
                     } header: {
                         Text(entry.manga.title)
                     }
+                    .themedListRow()
                 }
             }
             .listStyle(.insetGrouped)
@@ -721,7 +725,7 @@ struct LibraryView: View {
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
 
-                Text(chapter.dateUpload.formatted(date: .abbreviated, time: .omitted))
+                Text(DisplayFormat.date(chapter.dateUpload, settings: store.settings.aidoku))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -745,7 +749,7 @@ struct LibraryView: View {
         guard let last = store.lastUpdateCheck else {
             return "Check the library for chapters added since you last looked."
         }
-        return "Last checked \(last.formatted(date: .abbreviated, time: .shortened))."
+        return "Last checked \(DisplayFormat.dateTime(last, settings: store.settings.aidoku))."
     }
 
     private func open(_ chapter: Chapter, in manga: Manga) {
@@ -829,6 +833,7 @@ private struct LibraryCell: View {
     var isSelecting: Bool = false
 
     @Environment(AppStore.self) private var store
+    @Environment(\.appTheme) private var theme
     @State private var cachedChapters: [Chapter] = []
 
     var body: some View {
@@ -862,7 +867,7 @@ private struct LibraryCell: View {
                         .symbolRenderingMode(.palette)
                         .foregroundStyle(
                             isSelected ? Color.white : Color.white.opacity(0.85),
-                            isSelected ? Color.accentColor : Color.black.opacity(0.3)
+                            isSelected ? theme.primary : Color.black.opacity(0.3)
                         )
                         .padding(8)
                         .accessibilityHidden(true)
@@ -914,6 +919,7 @@ private struct LibraryListCell: View {
     var isSelecting: Bool = false
 
     @Environment(AppStore.self) private var store
+    @Environment(\.appTheme) private var theme
     @State private var cachedChapters: [Chapter] = []
 
     var body: some View {
@@ -925,7 +931,7 @@ private struct LibraryListCell: View {
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(
                         isSelected ? Color.white : Color.secondary,
-                        isSelected ? Color.accentColor : Color.clear
+                        isSelected ? theme.primary : Color.clear
                     )
                     .accessibilityHidden(true)
             }
@@ -995,7 +1001,7 @@ private struct LibraryListCell: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(
-                            Color(uiColor: .tertiarySystemFill),
+                            theme.surfaceVariant,
                             in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                         )
                 }
@@ -1039,11 +1045,13 @@ private struct LibraryBadges: View {
     let unread: Int
     let downloaded: Int
 
+    @Environment(\.appTheme) private var theme
+
     var body: some View {
         if unread > 0 || downloaded > 0 {
             HStack(spacing: 0) {
                 if unread > 0 {
-                    chip(unread, color: .accentColor)
+                    chip(unread, color: theme.primary)
                 }
                 if downloaded > 0 {
                     chip(downloaded, color: .indigo)

@@ -1296,7 +1296,7 @@ extension VirtualMachine {
         register("\(http).getAnimeUrl(Leu/kanade/tachiyomi/animesource/model/SAnime;)Ljava/lang/String;") { vm, args in
             let source = vm.handle(args, 0)
             let anime = vm.handle(args, 1)
-            if let request = vm.extensionCall(
+            if let request = try vm.extensionCall(
                 source,
                 "animeDetailsRequest",
                 "(Leu/kanade/tachiyomi/animesource/model/SAnime;)Lokhttp3/Request;",
@@ -1343,8 +1343,8 @@ extension VirtualMachine {
         register("\(http).getVideoThumbnails(Leu/kanade/tachiyomi/animesource/model/Video;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;") { _, _ in .object(0) }
         register("\(http).getImageTile(Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;") { _, _ in .object(0) }
 
-        func request(_ vm: VirtualMachine, source: UInt32, name: String, descriptor: String, args: [RuntimeValue], fallbackPath: String?) -> UInt32 {
-            if let outcome = vm.extensionCall(source, name, descriptor, args), case .object(let handle) = outcome {
+        func request(_ vm: VirtualMachine, source: UInt32, name: String, descriptor: String, args: [RuntimeValue], fallbackPath: String?) throws -> UInt32 {
+            if let outcome = try vm.extensionCall(source, name, descriptor, args), case .object(let handle) = outcome {
                 if handle != 0 { return handle }
             }
             guard let fallbackPath, !fallbackPath.isEmpty else { return 0 }
@@ -1354,7 +1354,7 @@ extension VirtualMachine {
         register("\(http).getPopularAnime(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;") { vm, args in
             let source = vm.handle(args, 0)
             let page = vm.int(args, 1)
-            let requestHandle = request(vm, source: source, name: "popularAnimeRequest", descriptor: "(I)Lokhttp3/Request;", args: [.int(page)], fallbackPath: nil)
+            let requestHandle = try request(vm, source: source, name: "popularAnimeRequest", descriptor: "(I)Lokhttp3/Request;", args: [.int(page)], fallbackPath: nil)
             if requestHandle == 0 {
                 return try vm.rxFetchAnimePage(
                     source,
@@ -1373,7 +1373,7 @@ extension VirtualMachine {
         register("\(http).getLatestUpdates(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;") { vm, args in
             let source = vm.handle(args, 0)
             let page = vm.int(args, 1)
-            let requestHandle = request(vm, source: source, name: "latestUpdatesRequest", descriptor: "(I)Lokhttp3/Request;", args: [.int(page)], fallbackPath: nil)
+            let requestHandle = try request(vm, source: source, name: "latestUpdatesRequest", descriptor: "(I)Lokhttp3/Request;", args: [.int(page)], fallbackPath: nil)
             if requestHandle == 0 {
                 return try vm.rxFetchAnimePage(
                     source,
@@ -1394,7 +1394,7 @@ extension VirtualMachine {
             let page = vm.int(args, 1)
             let query = vm.handle(args, 2)
             let filters = vm.handle(args, 3)
-            let requestHandle = request(
+            let requestHandle = try request(
                 vm,
                 source: source,
                 name: "searchAnimeRequest",
@@ -1424,7 +1424,7 @@ extension VirtualMachine {
             if let fetched = try vm.rxFetchAnimeOne(source, method: "fetchAnimeDetails", arguments: [.object(anime)]) {
                 return fetched
             }
-            let requestHandle = request(vm, source: source, name: "animeDetailsRequest", descriptor: "(Leu/kanade/tachiyomi/animesource/model/SAnime;)Lokhttp3/Request;", args: [.object(anime)], fallbackPath: url)
+            let requestHandle = try request(vm, source: source, name: "animeDetailsRequest", descriptor: "(Leu/kanade/tachiyomi/animesource/model/SAnime;)Lokhttp3/Request;", args: [.object(anime)], fallbackPath: url)
             let response = try vm.executeSourceRequest(source, request: requestHandle)
             defer { vm.closeResponse(response) }
             if let parsed = try vm.extensionCall(source, "animeDetailsParse", "(Lokhttp3/Response;)Leu/kanade/tachiyomi/animesource/model/SAnime;", [.object(response)]) {
@@ -1442,7 +1442,7 @@ extension VirtualMachine {
             if let fetched = try vm.rxFetchAnimeOne(source, method: "fetchEpisodeList", arguments: [.object(anime)]) {
                 return fetched
             }
-            let requestHandle = request(vm, source: source, name: "episodeListRequest", descriptor: "(Leu/kanade/tachiyomi/animesource/model/SAnime;)Lokhttp3/Request;", args: [.object(anime)], fallbackPath: url)
+            let requestHandle = try request(vm, source: source, name: "episodeListRequest", descriptor: "(Leu/kanade/tachiyomi/animesource/model/SAnime;)Lokhttp3/Request;", args: [.object(anime)], fallbackPath: url)
             let response = try vm.executeSourceRequest(source, request: requestHandle)
             defer { vm.closeResponse(response) }
             if let parsed = try vm.extensionCall(source, "episodeListParse", "(Lokhttp3/Response;)Ljava/util/List;", [.object(response)]) {
@@ -1454,7 +1454,7 @@ extension VirtualMachine {
             let source = vm.handle(args, 0)
             let anime = vm.handle(args, 1)
             let url = vm.payload(at: anime, as: NativeAnime.self).flatMap { vm.string(at: $0.url) } ?? ""
-            let requestHandle = request(vm, source: source, name: "seasonListRequest", descriptor: "(Leu/kanade/tachiyomi/animesource/model/SAnime;)Lokhttp3/Request;", args: [.object(anime)], fallbackPath: url)
+            let requestHandle = try request(vm, source: source, name: "seasonListRequest", descriptor: "(Leu/kanade/tachiyomi/animesource/model/SAnime;)Lokhttp3/Request;", args: [.object(anime)], fallbackPath: url)
             let response = try vm.executeSourceRequest(source, request: requestHandle)
             defer { vm.closeResponse(response) }
             if let parsed = try vm.extensionCall(source, "seasonListParse", "(Lokhttp3/Response;)Ljava/util/List;", [.object(response)]) {
@@ -1466,7 +1466,7 @@ extension VirtualMachine {
             let source = vm.handle(args, 0)
             let episode = vm.handle(args, 1)
             let url = vm.payload(at: episode, as: NativeEpisode.self).flatMap { vm.string(at: $0.url) } ?? ""
-            let requestHandle = request(vm, source: source, name: "hosterListRequest", descriptor: "(Leu/kanade/tachiyomi/animesource/model/SEpisode;)Lokhttp3/Request;", args: [.object(episode)], fallbackPath: url)
+            let requestHandle = try request(vm, source: source, name: "hosterListRequest", descriptor: "(Leu/kanade/tachiyomi/animesource/model/SEpisode;)Lokhttp3/Request;", args: [.object(episode)], fallbackPath: url)
             let response = try vm.executeSourceRequest(source, request: requestHandle)
             defer { vm.closeResponse(response) }
             if let parsed = try vm.extensionCall(source, "hosterListParse", "(Lokhttp3/Response;)Ljava/util/List;", [.object(response)]) {
@@ -1481,7 +1481,7 @@ extension VirtualMachine {
             if let fetched = try vm.rxFetchAnimeOne(source, method: "fetchVideoList", arguments: [.object(episode)]) {
                 return fetched
             }
-            let requestHandle = request(vm, source: source, name: "videoListRequest", descriptor: "(Leu/kanade/tachiyomi/animesource/model/SEpisode;)Lokhttp3/Request;", args: [.object(episode)], fallbackPath: url)
+            let requestHandle = try request(vm, source: source, name: "videoListRequest", descriptor: "(Leu/kanade/tachiyomi/animesource/model/SEpisode;)Lokhttp3/Request;", args: [.object(episode)], fallbackPath: url)
             let response = try vm.executeSourceRequest(source, request: requestHandle)
             defer { vm.closeResponse(response) }
             if let parsed = try vm.extensionCall(source, "videoListParse", "(Lokhttp3/Response;)Ljava/util/List;", [.object(response)]) {
@@ -1493,7 +1493,7 @@ extension VirtualMachine {
             let source = vm.handle(args, 0)
             let hoster = vm.handle(args, 1)
             let url = vm.payload(at: hoster, as: NativeHoster.self).flatMap { vm.string(at: $0.hosterUrl) } ?? ""
-            let requestHandle = request(vm, source: source, name: "videoListRequest", descriptor: "(Leu/kanade/tachiyomi/animesource/model/Hoster;)Lokhttp3/Request;", args: [.object(hoster)], fallbackPath: url)
+            let requestHandle = try request(vm, source: source, name: "videoListRequest", descriptor: "(Leu/kanade/tachiyomi/animesource/model/Hoster;)Lokhttp3/Request;", args: [.object(hoster)], fallbackPath: url)
             let response = try vm.executeSourceRequest(source, request: requestHandle)
             defer { vm.closeResponse(response) }
             if let parsed = try vm.extensionCall(source, "videoListParse", "(Lokhttp3/Response;Leu/kanade/tachiyomi/animesource/model/Hoster;)Ljava/util/List;", [.object(response), .object(hoster)]) {
@@ -1517,7 +1517,7 @@ extension VirtualMachine {
             let current = payload.flatMap { vm.string(at: $0.videoUrl) } ?? ""
             let pageURL = payload.flatMap { vm.string(at: $0.pageURL) } ?? ""
             let fallback = !pageURL.isEmpty ? pageURL : (current == "null" ? "" : current)
-            let requestHandle = request(
+            let requestHandle = try request(
                 vm,
                 source: source,
                 name: "videoUrlRequest",
@@ -1632,7 +1632,7 @@ extension VirtualMachine {
             let elements = select(vm, document: document, selector: selector)
             var items: [UInt32] = []
             for element in elements {
-                if let item = vm.extensionCall(source, "\(suffix)FromElement", "(Lorg/jsoup/nodes/Element;)Leu/kanade/tachiyomi/animesource/model/SAnime;", [.object(element)]),
+                if let item = try vm.extensionCall(source, "\(suffix)FromElement", "(Lorg/jsoup/nodes/Element;)Leu/kanade/tachiyomi/animesource/model/SAnime;", [.object(element)]),
                    case .object(let handle) = item, handle != 0 {
                     items.append(handle)
                 }
@@ -1656,7 +1656,7 @@ extension VirtualMachine {
             let elements = select(vm, document: document, selector: selector)
             var items: [UInt32] = []
             for element in elements {
-                if let item = vm.extensionCall(source, elementMethod, "(Lorg/jsoup/nodes/Element;)Leu/kanade/tachiyomi/animesource/model/\(elementType);", [.object(element)]),
+                if let item = try vm.extensionCall(source, elementMethod, "(Lorg/jsoup/nodes/Element;)Leu/kanade/tachiyomi/animesource/model/\(elementType);", [.object(element)]),
                    case .object(let handle) = item, handle != 0 {
                     items.append(handle)
                 }

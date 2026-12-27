@@ -163,6 +163,7 @@ struct GlobalSearchView: View {
                 results
             }
         }
+        .themedScreenBackground()
         .navigationTitle("All sources")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "Search every source")
@@ -224,6 +225,7 @@ struct GlobalSearchView: View {
             } header: {
                 Text("Recent searches")
             }
+            .themedListRow()
         }
         .listStyle(.insetGrouped)
     }
@@ -239,6 +241,7 @@ struct GlobalSearchView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                .themedListRow()
             }
 
             ForEach(groups) { group in
@@ -285,6 +288,7 @@ struct GlobalSearchView: View {
                         }
                     }
                 }
+                .themedListRow()
             }
         }
         .listStyle(.insetGrouped)
@@ -480,6 +484,7 @@ struct TagSearchView: View {
                 }
             } else {
                 List {
+                    Group {
                     Section {
                         ForEach(mangas) { manga in
                             NavigationLink(value: manga) {
@@ -514,10 +519,13 @@ struct TagSearchView: View {
                             .frame(minHeight: 44)
                         }
                     }
+                    }
+                    .themedListRow()
                 }
                 .listStyle(.insetGrouped)
             }
         }
+        .themedScreenBackground()
         .navigationTitle(tag)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "Search in \(source?.name ?? "source")")

@@ -12,11 +12,13 @@ final class NativeRange {
     let first: Int32
     let last: Int32
     let step: Int32
+    let characters: Bool
 
-    init(first: Int32, last: Int32, step: Int32 = 1) {
+    init(first: Int32, last: Int32, step: Int32 = 1, characters: Bool = false) {
         self.first = first
         self.last = last
         self.step = step == 0 ? 1 : step
+        self.characters = characters
     }
 }
 
@@ -24,11 +26,13 @@ final class NativeRangeIterator {
     var current: Int32
     let last: Int32
     let step: Int32
+    let characters: Bool
 
-    init(first: Int32, last: Int32, step: Int32) {
+    init(first: Int32, last: Int32, step: Int32, characters: Bool = false) {
         self.current = first
         self.last = last
         self.step = step == 0 ? 1 : step
+        self.characters = characters
     }
 
     var hasNext: Bool {
@@ -160,19 +164,19 @@ extension VirtualMachine {
         }
         register("kotlin.ranges.CharRange.<init>(CC)V") { vm, args in
             guard vm.handle(args, 0) != 0 else { throw InterpreterError.nullReference("CharRange.<init>") }
-            vm.foreign[vm.handle(args, 0)] = NativeRange(first: vm.int(args, 1), last: vm.int(args, 2))
+            vm.foreign[vm.handle(args, 0)] = NativeRange(first: vm.int(args, 1), last: vm.int(args, 2), characters: true)
             return .void
         }
         register("kotlin.ranges.RangesKt.until(CC)Lkotlin/ranges/CharRange;") { vm, args in
             .object(vm.allocateForeign(
                 "kotlin.ranges.CharRange",
-                NativeRange(first: vm.int(args, 0), last: vm.int(args, 1) &- 1)
+                NativeRange(first: vm.int(args, 0), last: vm.int(args, 1) &- 1, characters: true)
             ))
         }
         register("kotlin.ranges.RangesKt.rangeTo(CC)Lkotlin/ranges/CharRange;") { vm, args in
             .object(vm.allocateForeign(
                 "kotlin.ranges.CharRange",
-                NativeRange(first: vm.int(args, 0), last: vm.int(args, 1))
+                NativeRange(first: vm.int(args, 0), last: vm.int(args, 1), characters: true)
             ))
         }
         for owner in ["kotlin.ranges.CharRange", "kotlin.ranges.CharProgression"] {
@@ -193,7 +197,7 @@ extension VirtualMachine {
             }
             register("\(owner).iterator()Lkotlin/collections/CharIterator;") { vm, args in
                 let range = try vm.range(args, 0, "\(owner).iterator")
-                let iterator = NativeRangeIterator(first: range.first, last: range.last, step: range.step)
+                let iterator = NativeRangeIterator(first: range.first, last: range.last, step: range.step, characters: true)
                 return .object(vm.allocateForeign("kotlin.ranges.CharProgressionIterator", iterator))
             }
         }
@@ -214,7 +218,11 @@ extension VirtualMachine {
                 guard let iterator = vm.payload(at: vm.handle(args, 0), as: NativeRangeIterator.self) else {
                     return .object(0)
                 }
-                return .object(vm.boxedInt(iterator.next()))
+                let value = iterator.next()
+                if iterator.characters {
+                    return .object(vm.allocateForeign("java.lang.Character", NativeBox(UInt32(bitPattern: value))))
+                }
+                return .object(vm.boxedInt(value))
             }
         }
         register("kotlin.ranges.IntProgression.<init>(III)V") { vm, args in

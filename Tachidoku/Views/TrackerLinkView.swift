@@ -64,6 +64,7 @@ struct TrackerLinkView: View {
                     searchView
                 }
             }
+            .themedScreenBackground()
             .navigationTitle(service.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -134,6 +135,7 @@ struct TrackerLinkView: View {
 
     private var searchView: some View {
         List {
+            Group {
             if isSearching && results.isEmpty {
                 HStack(spacing: Space.snug) {
                     ProgressView()
@@ -175,6 +177,8 @@ struct TrackerLinkView: View {
                     Label("Sign out of \(service.title)", systemImage: "rectangle.portrait.and.arrow.right")
                 }
             }
+            }
+            .themedListRow()
         }
         .searchable(
             text: $query,
@@ -200,6 +204,7 @@ struct TrackerLinkView: View {
 
     private func linkedView(_ link: TrackerLink) -> some View {
         Form {
+            Group {
             Section {
                 LabeledContent("Title", value: link.entryTitle)
                 LabeledContent("Progress", value: link.progressText)
@@ -240,6 +245,8 @@ struct TrackerLinkView: View {
                     Label("Sign out of \(service.title)", systemImage: "rectangle.portrait.and.arrow.right")
                 }
             }
+            }
+            .themedListRow()
         }
     }
 

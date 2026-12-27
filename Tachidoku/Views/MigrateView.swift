@@ -42,6 +42,7 @@ struct MigrateView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Group {
                 if targets.isEmpty {
                     Section("Migrate") {
                         Text("There is no other source to move this title to yet. Install an extension first.")
@@ -118,7 +119,10 @@ struct MigrateView: View {
                         }
                     }
                 }
+                }
+                .themedListRow()
             }
+            .themedScreenBackground()
             .navigationTitle("Migrate")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

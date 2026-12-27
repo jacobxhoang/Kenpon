@@ -9,6 +9,7 @@ import LocalAuthentication
 struct RootView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var systemColorScheme
 
     @State private var unlockedTabs: Set<AppTab> = []
     @State private var lockedTab: AppTab?
@@ -96,7 +97,18 @@ struct RootView: View {
                 store.selectedTab = first
             }
             checkLock(store.selectedTab)
+            ThemeChrome.apply(theme)
         }
+        .onAppear {
+            ThemeChrome.apply(theme)
+        }
+        .onChange(of: themeKey) {
+            ThemeChrome.apply(theme)
+        }
+        .environment(\.appTheme, theme)
+        .tint(theme.primary)
+        .scrollContentBackground(.hidden)
+        .background(theme.background.ignoresSafeArea())
         .preferredColorScheme(forcedColorScheme)
     }
 
@@ -107,23 +119,25 @@ struct RootView: View {
 
     @ViewBuilder
     private func tabContent(for tab: AppTab) -> some View {
-        switch tab {
-        case .library:
-            LibraryView(showsSectionPicker: !tabs.contains(.updates))
-        case .updates:
-            UpdatesView()
-        case .browse:
-            BrowseView()
-        case .history:
-            NavigationStack {
-                HistoryView(showsLargeTitle: true)
+        Group {
+            switch tab {
+            case .library:
+                LibraryView(showsSectionPicker: !tabs.contains(.updates))
+            case .updates:
+                UpdatesView()
+            case .browse:
+                BrowseView()
+            case .history:
+                NavigationStack {
+                    HistoryView(showsLargeTitle: true)
+                }
+            case .downloads:
+                NavigationStack {
+                    DownloadsView()
+                }
+            case .more:
+                MoreView()
             }
-        case .downloads:
-            NavigationStack {
-                DownloadsView()
-            }
-        case .more:
-            MoreView()
         }
     }
 
@@ -274,6 +288,21 @@ struct RootView: View {
     private var forcedColorScheme: ColorScheme? {
         guard !store.settings.aidoku.useSystemAppearance else { return nil }
         return store.settings.aidoku.appAppearance == .dark ? .dark : .light
+    }
+
+    private var isDark: Bool {
+        if store.settings.aidoku.useSystemAppearance { return systemColorScheme == .dark }
+        return store.settings.aidoku.appAppearance == .dark
+    }
+
+    /// The palette in force, including the pure black override when chosen.
+    private var theme: AppThemePalette {
+        let base = store.settings.aidoku.appColorTheme.palette(dark: isDark)
+        return isDark && store.settings.aidoku.usesPureBlackDarkMode ? base.pureBlack : base
+    }
+
+    private var themeKey: String {
+        "\(store.settings.aidoku.appColorThemeName ?? "default")|\(isDark)|\(store.settings.aidoku.usesPureBlackDarkMode)"
     }
 }
 

@@ -12,6 +12,7 @@ import UIKit
 struct YearRecapView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.appTheme) private var theme
 
     @State private var selectedYear = Calendar.current.component(.year, from: Date())
 
@@ -36,7 +37,7 @@ struct YearRecapView: View {
             .frame(maxWidth: 640)
             .frame(maxWidth: .infinity)
         }
-        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .background(theme.background.ignoresSafeArea())
         .navigationTitle("Year in Reading")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: years) { _, list in
@@ -94,7 +95,7 @@ struct YearRecapView: View {
 
             Image(systemName: "trophy")
                 .font(.title2)
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(theme.primary)
                 .accessibilityHidden(true)
         }
     }
@@ -195,7 +196,7 @@ struct YearRecapView: View {
 
     private var cardBackground: some View {
         RoundedRectangle(cornerRadius: 20, style: .continuous)
-            .fill(Color(uiColor: .secondarySystemGroupedBackground))
+            .fill(theme.surfaceContainer)
     }
 
     private var summaryCard: some View {
@@ -239,7 +240,7 @@ struct YearRecapView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Space.snug)
         .background(
-            Color(uiColor: .tertiarySystemGroupedBackground),
+            theme.surfaceVariant,
             in: RoundedRectangle(cornerRadius: 14, style: .continuous)
         )
         .accessibilityElement(children: .combine)
@@ -270,14 +271,14 @@ struct YearRecapView: View {
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
                 RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .fill(highlighted ? Color.accentColor : Color.accentColor.opacity(0.8))
+                    .fill(highlighted ? theme.primary : theme.primary.opacity(0.8))
                     .frame(height: height)
             }
             .frame(height: 110)
 
             Text(Self.monthInitials[index])
                 .font(.caption2.weight(highlighted ? .semibold : .regular))
-                .foregroundStyle(highlighted ? Color.accentColor : Color.secondary)
+                .foregroundStyle(highlighted ? theme.primary : Color.secondary)
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)

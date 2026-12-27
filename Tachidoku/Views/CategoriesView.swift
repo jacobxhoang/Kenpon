@@ -87,6 +87,7 @@ struct CategoriesView: View {
         let counts = categoryCounts
 
         Form {
+            Group {
             Section {
                 HStack {
                     TextField("New category", text: $newName)
@@ -141,7 +142,10 @@ struct CategoriesView: View {
             } footer: {
                 Text("Tap a category to rename it. Deleting one leaves its titles in the library.")
             }
+            }
+            .themedListRow()
         }
+        .themedScreenBackground()
         .navigationTitle("Categories")
         .navigationBarTitleDisplayMode(.inline)
         .alert(
@@ -215,6 +219,7 @@ struct CategoryPickerView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Group {
                 if mangas.count > 1 {
                     Section {
                         Text("Titles already in a category stay in it. The ones picked here are added.")
@@ -261,7 +266,10 @@ struct CategoryPickerView: View {
                 } footer: {
                     Text("A title goes in a category as soon as it is added.")
                 }
+                }
+                .themedListRow()
             }
+            .themedScreenBackground()
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

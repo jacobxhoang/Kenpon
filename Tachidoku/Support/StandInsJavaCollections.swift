@@ -209,6 +209,10 @@ extension VirtualMachine {
             return doubleOf(left) == doubleOf(right)
         case "java.lang.Boolean":
             return boolOf(left) == boolOf(right)
+        case "java.math.BigInteger":
+            guard let a = payload(at: left, as: NativeBigInteger.self),
+                  let b = payload(at: right, as: NativeBigInteger.self) else { return false }
+            return a.compare(b) == 0
         default:
             return false
         }
@@ -822,7 +826,7 @@ extension VirtualMachine {
             register("java.util.Map.of(\(params))Ljava/util/Map;") { vm, args in
                 let map = NativeMap()
                 for index in 0..<pairs {
-                    map.entries[vm.mapKey(vm.handle(args, index * 2))] = vm.handle(args, index * 2 + 1)
+                    vm.setMapEntry(map, key: vm.handle(args, index * 2), value: vm.handle(args, index * 2 + 1))
                 }
                 return .object(vm.allocateForeign("java.util.LinkedHashMap", map))
             }
@@ -838,7 +842,7 @@ extension VirtualMachine {
             if case .array(let array)? = vm.object(at: vm.handle(args, 0)) {
                 for item in array.words {
                     if let entry = vm.payload(at: item, as: NativeMapEntry.self) {
-                        map.entries[vm.mapKey(entry.key)] = entry.value
+                        vm.setMapEntry(map, key: entry.key, value: entry.value)
                     }
                 }
             }

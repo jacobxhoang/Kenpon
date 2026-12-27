@@ -79,6 +79,8 @@ struct TagChip: View {
     let title: String
     var action: (() -> Void)?
 
+    @Environment(\.appTheme) private var theme
+
     var body: some View {
         if let action {
             Button(action: action) { label }
@@ -97,9 +99,9 @@ struct TagChip: View {
             .foregroundStyle(.primary)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(Color.accentColor.opacity(0.12), in: Capsule())
+            .background(theme.primary.opacity(0.12), in: Capsule())
             .overlay {
-                Capsule().strokeBorder(Color.accentColor.opacity(0.18), lineWidth: 0.5)
+                Capsule().strokeBorder(theme.primary.opacity(0.18), lineWidth: 0.5)
             }
     }
 }

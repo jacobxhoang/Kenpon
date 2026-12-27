@@ -16,6 +16,22 @@ struct RuntimeSourceDescriptor: Codable, Hashable, Sendable {
     let index: Int
     let name: String?
     let language: String?
+    /// Whether the source has a latest list, asked of the source when it was discovered.
+    let supportsLatest: Bool?
+
+    init(
+        sourceClass: String,
+        index: Int,
+        name: String?,
+        language: String?,
+        supportsLatest: Bool? = nil
+    ) {
+        self.sourceClass = sourceClass
+        self.index = index
+        self.name = name
+        self.language = language
+        self.supportsLatest = supportsLatest
+    }
 }
 
 final class RuntimeSource: MangaSource {
@@ -26,7 +42,8 @@ final class RuntimeSource: MangaSource {
     let packageName: String
     let kind: SourceKind
     let language: String
-    var supportsLatest: Bool { true }
+    private let knownSupportsLatest: Bool?
+    var supportsLatest: Bool { knownSupportsLatest ?? true }
 
     private let packageURL: URL
     private let sourceClass: String
@@ -39,7 +56,8 @@ final class RuntimeSource: MangaSource {
         idSuffix: String = "",
         sourceIndex: Int = 0,
         nameOverride: String? = nil,
-        languageOverride: String? = nil
+        languageOverride: String? = nil,
+        supportsLatestOverride: Bool? = nil
     ) {
         id = "runtime:\(item.packageName)\(idSuffix)"
         let discovered = nameOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -48,6 +66,7 @@ final class RuntimeSource: MangaSource {
         packageName = item.packageName
         kind = item.packageName.contains(".animeextension.") ? .anime : .manga
         symbol = item.packageName.contains(".animeextension.") ? "play.rectangle" : "shippingbox"
+        knownSupportsLatest = supportsLatestOverride
         self.packageURL = packageURL
         self.sourceClass = sourceClass ?? item.sourceClasses.first ?? "keiyoushi.source.Generated"
         self.sourceIndex = sourceIndex
@@ -165,7 +184,7 @@ final class RuntimeSource: MangaSource {
 
             guard case .object(let updateHandle) = outcome.value,
                   let parts = try vm.resolveMangaUpdate(updateHandle),
-                  let fresh = Self.manga(from: parts.manga, vm: vm, sourceID: self.id)
+                  let fresh = Self.manga(from: parts.manga, vm: vm, sourceID: self.id, fallbackURL: manga.url)
             else { return manga }
 
             return manga.merging(fresh)
@@ -182,7 +201,7 @@ final class RuntimeSource: MangaSource {
                 arguments: [.object(input), .object(vm.listHandle([])), .int(1), .int(0), .object(0)]
             ), case .object(let updateHandle) = outcome.value,
                let parts = try? vm.resolveMangaUpdate(updateHandle),
-               let fresh = Self.anime(from: parts.manga, vm: vm, sourceID: self.id) {
+               let fresh = Self.anime(from: parts.manga, vm: vm, sourceID: self.id, fallbackURL: manga.url) {
                 return manga.merging(fresh)
             }
             let outcome = try vm.call(
@@ -192,7 +211,7 @@ final class RuntimeSource: MangaSource {
                 arguments: [.object(input), .object(0)]
             )
             guard case .object(let handle) = outcome.value,
-                  let fresh = Self.anime(from: handle, vm: vm, sourceID: self.id)
+                  let fresh = Self.anime(from: handle, vm: vm, sourceID: self.id, fallbackURL: manga.url)
             else { return manga }
             return manga.merging(fresh)
         }
@@ -570,7 +589,7 @@ final class RuntimeSource: MangaSource {
                 )
                 guard case .object(let updateHandle) = outcome.value,
                       let parts = try vm.resolveMangaUpdate(updateHandle),
-                      let fresh = Self.manga(from: parts.manga, vm: vm, sourceID: self.id)
+                      let fresh = Self.manga(from: parts.manga, vm: vm, sourceID: self.id, fallbackURL: manga.url)
                 else { return (nil, nil) }
                 return (manga.merging(fresh), nil)
             }
@@ -635,7 +654,7 @@ final class RuntimeSource: MangaSource {
                     result.itemsError = result.detailsError
                     return result
                 }
-                if let fresh = Self.manga(from: parts.manga, vm: vm, sourceID: self.id) {
+                if let fresh = Self.manga(from: parts.manga, vm: vm, sourceID: self.id, fallbackURL: manga.url) {
                     result.details = manga.merging(fresh)
                 }
                 result.items = Self.chapters(
@@ -662,7 +681,7 @@ final class RuntimeSource: MangaSource {
                     )
                     if case .object(let updateHandle) = outcome.value,
                        let parts = try vm.resolveMangaUpdate(updateHandle),
-                       let fresh = Self.manga(from: parts.manga, vm: vm, sourceID: self.id) {
+                       let fresh = Self.manga(from: parts.manga, vm: vm, sourceID: self.id, fallbackURL: manga.url) {
                         result.details = manga.merging(fresh)
                     }
                 } catch {
@@ -719,7 +738,7 @@ final class RuntimeSource: MangaSource {
                 )
                 guard case .object(let updateHandle) = outcome.value,
                       let parts = try vm.resolveMangaUpdate(updateHandle) else { return result }
-                if let fresh = Self.anime(from: parts.manga, vm: vm, sourceID: self.id) {
+                if let fresh = Self.anime(from: parts.manga, vm: vm, sourceID: self.id, fallbackURL: manga.url) {
                     result.details = manga.merging(fresh)
                 }
                 if seasons {
@@ -742,7 +761,7 @@ final class RuntimeSource: MangaSource {
                         arguments: [.object(input), .object(0)]
                     )
                     if case .object(let handle) = outcome.value,
-                       let fresh = Self.anime(from: handle, vm: vm, sourceID: self.id) {
+                       let fresh = Self.anime(from: handle, vm: vm, sourceID: self.id, fallbackURL: manga.url) {
                         result.details = manga.merging(fresh)
                     }
                 } catch {
@@ -775,7 +794,17 @@ final class RuntimeSource: MangaSource {
     func webURL(for manga: Manga) -> URL? {
         // The extension's own page builder, when it has one. The protocol calls this only for
         // the host source's own pages when a combined source does not answer first.
-        nil
+        if let direct = URL(string: manga.url), direct.scheme != nil { return direct }
+        return nil
+    }
+
+    func websiteURL() async -> URL? {
+        let found: URL?? = try? await perform { vm, source in
+            let text = vm.sourceBaseUrl(source).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let direct = URL(string: text), direct.scheme != nil { return direct }
+            return nil
+        }
+        return found.flatMap { $0 }
     }
 
     func preferences() async throws -> [SourcePreference] {
@@ -1034,21 +1063,53 @@ final class RuntimeSource: MangaSource {
         let index = sourceIndex
         let key = url.path + "#" + className + "#\(index)"
 
-        return try await Task.detached(priority: .userInitiated) {
-            let loaded = try Self.loadedPackage(at: url)
-            let session = try Self.acquire(
-                key: key,
-                url: url,
-                className: className,
-                sourceIndex: index,
-                package: loaded.package,
-                size: loaded.size,
-                modified: loaded.modified
-            )
-            defer { session.lock.unlock() }
-            session.vm.startCall()
-            return try body(session.vm, session.source)
-        }.value
+        var attempt = 0
+        while true {
+            do {
+                return try await Self.runOnWorkerThread {
+                    let loaded = try Self.loadedPackage(at: url)
+                    let session = try Self.acquire(
+                        key: key,
+                        url: url,
+                        className: className,
+                        sourceIndex: index,
+                        package: loaded.package,
+                        size: loaded.size,
+                        modified: loaded.modified
+                    )
+                    defer { session.lock.unlock() }
+                    session.vm.startCall()
+                    return try body(session.vm, session.source)
+                }
+            } catch {
+                attempt += 1
+                let failure = ExtensionFailure(message: error.localizedDescription, type: nil)
+                // A busy site or a brief outage is asked once more, as the host path does.
+                if attempt == 1, failure.isTransient {
+                    let busy = failure == .http(429)
+                    try? await Task.sleep(for: .seconds(busy ? 3 : 1.5))
+                    continue
+                }
+                throw error
+            }
+        }
+    }
+
+    /// Runs a call on a thread of its own with a large stack: the interpreter keeps
+    /// each call of the extension on the Swift stack, and a page parsed deeply can go
+    /// past the small stack a task's thread has.
+    private static func runOnWorkerThread<T>(_ body: @escaping () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            let thread = Thread {
+                do {
+                    continuation.resume(returning: try body())
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+            thread.stackSize = 8 * 1024 * 1024
+            thread.start()
+        }
     }
 
     /// Builds the package's machine and its source ahead of the first call, in the background,
@@ -1090,7 +1151,8 @@ final class RuntimeSource: MangaSource {
                         sourceClass: className,
                         index: 0,
                         name: name,
-                        language: language
+                        language: language,
+                        supportsLatest: probeSupportsLatest(vm, receiver)
                     ))
                 } else if vm.responds(to: "createSources", descriptor: "()Ljava/util/List;", on: receiver) {
                     let outcome = try vm.call(
@@ -1115,7 +1177,8 @@ final class RuntimeSource: MangaSource {
                             sourceClass: className,
                             index: index,
                             name: name,
-                            language: language
+                            language: language,
+                            supportsLatest: probeSupportsLatest(vm, source)
                         ))
                     }
                 } else {
@@ -1138,6 +1201,17 @@ final class RuntimeSource: MangaSource {
         return found
     }
 
+    /// Asks the source whether it has a latest list. A source without the getter does not.
+    private static func probeSupportsLatest(_ vm: VirtualMachine, _ source: UInt32) -> Bool? {
+        guard vm.responds(to: "getSupportsLatest", descriptor: "()Z", on: source) else { return false }
+        do {
+            let outcome = try vm.call(method: "getSupportsLatest", descriptor: "()Z", on: source)
+            if case .int(let value) = outcome.value { return value != 0 }
+            return nil
+        } catch {
+            return nil
+        }
+    }
     /// A machine and source for a package, ready for one call. The first call
     /// builds it and its setup runs once; the calls that follow take a machine
     /// kept from before. A machine is not thread-safe, so a call at the same
@@ -1204,6 +1278,15 @@ final class RuntimeSource: MangaSource {
         vm.webUserAgent = browserUserAgent
         vm.webChallenge = { url, userAgent in
             WebChallenge.shared.solve(url: url, userAgent: userAgent)
+        }
+        vm.webFetch = { url, userAgent, method, headers, body in
+            WebChallenge.shared.fetch(
+                url: url,
+                userAgent: userAgent,
+                method: method,
+                headers: headers,
+                body: body
+            )
         }
         // An extension that loads its site's own script in a web view gets a page the app
         // really runs: the script executes and the Java objects the extension gave it hear
@@ -1372,9 +1455,10 @@ final class RuntimeSource: MangaSource {
         return items.compactMap { anime(from: $0, vm: vm, sourceID: sourceID) }
     }
 
-    private static func anime(from handle: UInt32, vm: VirtualMachine, sourceID: String) -> Manga? {
+    private static func anime(from handle: UInt32, vm: VirtualMachine, sourceID: String, fallbackURL: String = "") -> Manga? {
         guard let value = vm.payload(at: handle, as: NativeAnime.self) else { return nil }
-        let url = vm.string(at: value.url) ?? ""
+        let own = vm.string(at: value.url) ?? ""
+        let url = own.isEmpty ? fallbackURL : own
         guard !url.isEmpty else { return nil }
         let status: Manga.Status
         switch value.status {
@@ -1449,9 +1533,12 @@ final class RuntimeSource: MangaSource {
     }
 
     /// One SManga, as the app's title.
-    private static func manga(from handle: UInt32, vm: VirtualMachine, sourceID: String) -> Manga? {
+    private static func manga(from handle: UInt32, vm: VirtualMachine, sourceID: String, fallbackURL: String = "") -> Manga? {
         guard let value = vm.payload(at: handle, as: NativeManga.self) else { return nil }
-        let url = vm.string(at: value.url) ?? ""
+        // Details parsers often return a fresh SManga without its url, which the app already
+        // knows: merge it under the title it was asked for instead of dropping the update.
+        let own = vm.string(at: value.url) ?? ""
+        let url = own.isEmpty ? fallbackURL : own
         guard !url.isEmpty else { return nil }
 
         let status: Manga.Status

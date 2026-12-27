@@ -420,6 +420,18 @@ enum ReadingMode: String, Codable, CaseIterable, Identifiable {
         }
     }
 
+    /// The name the reading mode goes by in the settings list, as Mihon names them.
+    var settingsTitle: String {
+        switch self {
+        case .automatic: return "Automatic"
+        case .pagedLTR: return "Paged (left to right)"
+        case .pagedRTL: return "Paged (right to left)"
+        case .vertical: return "Paged (vertical)"
+        case .webtoon: return "Long strip"
+        case .continuous: return "Long strip with gaps"
+        }
+    }
+
     var symbol: String {
         switch self {
         case .automatic: return "wand.and.stars"

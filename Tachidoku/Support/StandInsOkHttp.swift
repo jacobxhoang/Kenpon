@@ -19,6 +19,109 @@ let browserUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) A
 /// The app's own agent, for the hosts that want a client rather than a browser.
 let defaultUserAgent = "Tachidoku/1.3 (Mihon extension host)"
 
+/// Follows a redirect with the cookies the redirect response set, as OkHttp's
+/// cookie jar does: a session cookie set on a 302 is sent on the request after it.
+final class NativeRedirectCookieDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        if let source = response.url ?? task.originalRequest?.url {
+            WebCookieStore.shared.store(response: response, for: source)
+        }
+        var updated = request
+        if let target = request.url, let header = WebCookieStore.shared.header(for: target) {
+            updated.setValue(header, forHTTPHeaderField: "Cookie")
+        } else {
+            updated.setValue(nil, forHTTPHeaderField: "Cookie")
+        }
+        completionHandler(updated)
+    }
+}
+
+/// Reads a long-lived streaming response (Firestore's Listen channel) until its
+/// first burst goes quiet: the server keeps the connection open for later events,
+/// while the extension only needs the data it has already sent.
+final class NativeStreamingCollector: NSObject, URLSessionDataDelegate {
+    private let lock = NSLock()
+    private var body = Data()
+    private var httpResponse: HTTPURLResponse?
+    private var failure: Error?
+    private var finished = false
+    private var idle: DispatchWorkItem?
+    private let semaphore = DispatchSemaphore(value: 0)
+    private var task: URLSessionDataTask?
+    private var session: URLSession?
+
+    func waitForResponse(task: URLSessionDataTask, session: URLSession) -> (HTTPURLResponse?, Data?, Error?) {
+        self.task = task
+        self.session = session
+        task.resume()
+        _ = semaphore.wait(timeout: .now() + 15)
+        lock.lock()
+        defer { lock.unlock() }
+        return (httpResponse, body, failure)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        lock.lock()
+        httpResponse = response as? HTTPURLResponse
+        lock.unlock()
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        body.append(data)
+        let current = String(decoding: body, as: UTF8.self).contains("\"CURRENT\"")
+        idle?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.finish() }
+        idle = work
+        DispatchQueue.global().asyncAfter(deadline: .now() + (current ? 0.08 : 0.6), execute: work)
+        lock.unlock()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        lock.lock()
+        if failure == nil, let error, (error as NSError).code != NSURLErrorCancelled {
+            failure = error
+        }
+        lock.unlock()
+        finish()
+    }
+
+    private func finish() {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            return
+        }
+        finished = true
+        let task = task
+        let session = session
+        lock.unlock()
+        task?.cancel()
+        session?.finishTasksAndInvalidate()
+        semaphore.signal()
+    }
+}
+
+/// The session every extension request goes through: cookies live in WebCookieStore,
+/// not the session's own storage, so the redirect delegate can update them.
+private let extensionHTTPSession: URLSession = {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.httpShouldSetCookies = false
+    configuration.httpCookieStorage = nil
+    return URLSession(
+        configuration: configuration,
+        delegate: NativeRedirectCookieDelegate(),
+        delegateQueue: nil
+    )
+}()
+
 // MARK: - Payloads
 
 final class NativeCacheControl {
@@ -28,6 +131,11 @@ final class NativeCacheControl {
 
 final class NativeFormBody {
     var fields: [(String, String)] = []
+}
+
+final class NativeMultipartBuilder {
+    let boundary = "TachidokuBoundary\(UUID().uuidString)"
+    var parts: [(name: String, filename: String?, value: String?, data: Data?, contentType: String?)] = []
 }
 
 final class NativeRequestBody {
@@ -99,14 +207,18 @@ final class NativeHttpUrl {
     }
 
     convenience init?(_ text: String) {
-        guard let components = URLComponents(string: text),
+        guard let components = URLComponents(string: NativeHttpUrl.sanitize(text)),
               let scheme = components.scheme,
               let host = components.host
         else { return nil }
 
-        var segments: [String] = []
+        // OkHttp keeps the path's empty segments: "/" is one empty segment and
+        // "/manga/" ends with one. Extensions index into them, so they match here.
+        var segments: [String] = [""]
         if !components.path.isEmpty {
-            segments = components.path.split(separator: "/").map(String.init)
+            var parts = components.path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            if parts.first == "" { parts.removeFirst() }
+            segments = parts.isEmpty ? [""] : parts
         }
 
         let query = (components.queryItems ?? []).map { ($0.name, $0.value ?? "") }
@@ -141,6 +253,99 @@ final class NativeHttpUrl {
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~")
         return text.addingPercentEncoding(withAllowedCharacters: allowed) ?? text
+    }
+
+    /// Percent-encodes what OkHttp refuses in a URL while keeping escapes already written.
+    static func sanitize(_ text: String) -> String {
+        let bytes = Array(text.utf8)
+        let hex: (UInt8) -> Bool = { byte in
+            (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x46) || (byte >= 0x61 && byte <= 0x66)
+        }
+        var out = ""
+        out.reserveCapacity(bytes.count)
+        var index = 0
+        let forbidden: Set<UInt8> = [0x22, 0x3C, 0x3E, 0x5C, 0x5E, 0x60, 0x7B, 0x7C, 0x7D]
+        while index < bytes.count {
+            let byte = bytes[index]
+            if byte == 0x25, index + 2 < bytes.count, hex(bytes[index + 1]), hex(bytes[index + 2]) {
+                out += String(decoding: bytes[index...(index + 2)], as: UTF8.self)
+                index += 3
+                continue
+            }
+            if byte <= 0x20 || byte >= 0x7F || forbidden.contains(byte) {
+                out += String(format: "%%%02X", byte)
+            } else {
+                out.append(Character(UnicodeScalar(byte)))
+            }
+            index += 1
+        }
+        return out
+    }
+
+    static func resolve(_ relative: String, against base: NativeHttpUrl) -> NativeHttpUrl? {
+        let cleaned = relative.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty { return base }
+        if let direct = NativeHttpUrl(cleaned), cleaned.contains("://") { return direct }
+
+        let baseString = base.string
+        if let resolved = URL(string: sanitize(cleaned), relativeTo: URL(string: sanitize(baseString)))?.absoluteURL,
+           let url = NativeHttpUrl(resolved.absoluteString) {
+            return url
+        }
+
+        var target = cleaned
+        let schemePrefix = target.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+        if !schemePrefix.isEmpty, schemePrefix.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "+" || $0 == "-" || $0 == "." }),
+           target.contains(":") {
+            if let url = NativeHttpUrl(target) { return url }
+            target = String(target[target.index(after: target.firstIndex(of: ":")!)...])
+        }
+        if target.hasPrefix("//") {
+            return NativeHttpUrl("\(base.scheme):\(target)")
+        }
+        if target.hasPrefix("/") {
+            return NativeHttpUrl("\(base.scheme)://\(base.host)\(base.port.map { ":\($0)" } ?? "")\(target)")
+        }
+
+        var fragment = ""
+        if let hash = target.firstIndex(of: "#") {
+            fragment = String(target[hash...])
+            target = String(target[..<hash])
+        }
+        var query = ""
+        if let mark = target.firstIndex(of: "?") {
+            query = String(target[mark...])
+            target = String(target[..<mark])
+        }
+        let basePath = "/" + base.segments.joined(separator: "/")
+        let rawPath: String
+        if target.isEmpty {
+            rawPath = basePath
+            if query.isEmpty {
+                query = base.query.isEmpty ? "" : "?" + base.query.map { "\(NativeHttpUrl.encode($0.0))=\(NativeHttpUrl.encode($0.1))" }.joined(separator: "&")
+            }
+        } else {
+            let directory = (basePath as NSString).deletingLastPathComponent
+            rawPath = target.hasPrefix("/") ? target : (directory.hasSuffix("/") ? directory : directory + "/") + target
+        }
+        var stack: [String] = []
+        for part in rawPath.split(separator: "/", omittingEmptySubsequences: false) {
+            if part == "." { continue }
+            if part == ".." { if !stack.isEmpty { stack.removeLast() }; continue }
+            stack.append(String(part))
+        }
+        let path = stack.joined(separator: "/")
+        return NativeHttpUrl("\(base.scheme)://\(base.host)\(base.port.map { ":\($0)" } ?? "")/\(path)\(query)\(fragment)")
+    }
+
+    /// OkHttp replaces a trailing empty segment instead of adding a second
+    /// slash after it, so a root URL gains "/webtoons" rather than "//webtoons".
+    static func pushPathSegment(_ text: String, to url: NativeHttpUrl) {
+        if let last = url.segments.indices.last, url.segments[last].isEmpty {
+            url.segments[last] = text
+        } else {
+            url.segments.append(text)
+        }
     }
 }
 
@@ -279,6 +484,13 @@ extension VirtualMachine {
         register("okhttp3.HttpUrl.toString()Ljava/lang/String;") { vm, args in
             .object(vm.stringHandle(try vm.url(args, 0, "HttpUrl.toString").string))
         }
+        register("okhttp3.HttpUrl.equals(Ljava/lang/Object;)Z") { vm, args in
+            let left = try vm.url(args, 0, "HttpUrl.equals")
+            guard let right = vm.payload(at: vm.handle(args, 1), as: NativeHttpUrl.self) else {
+                return .int(0)
+            }
+            return .int(left.string == right.string ? 1 : 0)
+        }
         register("okhttp3.HttpUrl.host()Ljava/lang/String;") { vm, args in
             .object(vm.stringHandle(try vm.url(args, 0, "HttpUrl.host").host))
         }
@@ -344,11 +556,12 @@ extension VirtualMachine {
         }
         register("okhttp3.HttpUrl.resolve(Ljava/lang/String;)Lokhttp3/HttpUrl;") { vm, args in
             let url = try vm.url(args, 0, "HttpUrl.resolve")
-            guard let base = URL(string: url.string),
-                  let resolved = URL(string: vm.text(args, 1), relativeTo: base)?.absoluteURL,
-                  let target = NativeHttpUrl(resolved.absoluteString)
-            else { return .object(0) }
+            guard let target = NativeHttpUrl.resolve(vm.text(args, 1), against: url) else { return .object(0) }
             return .object(vm.allocateForeign("okhttp3.HttpUrl", target))
+        }
+        register("okhttp3.HttpUrl.uri()Ljava/net/URI;") { vm, args in
+            let url = try vm.url(args, 0, "HttpUrl.uri")
+            return .object(vm.allocateForeign("java.net.URI", NativeURI(url.string)))
         }
         register("okhttp3.HttpUrl$Builder.query(Ljava/lang/String;)Lokhttp3/HttpUrl$Builder;") { vm, args in
             let builder = try vm.url(args, 0, "HttpUrl.Builder.query")
@@ -421,13 +634,15 @@ extension VirtualMachine {
         }
         register("okhttp3.HttpUrl$Builder.addPathSegment(Ljava/lang/String;)Lokhttp3/HttpUrl$Builder;") { vm, args in
             let builder = try vm.url(args, 0, "HttpUrl.Builder.addPathSegment")
-            builder.segments.append(vm.text(args, 1))
+            NativeHttpUrl.pushPathSegment(vm.text(args, 1), to: builder)
             return .object(vm.handle(args, 0))
         }
         register("okhttp3.HttpUrl$Builder.addPathSegments(Ljava/lang/String;)Lokhttp3/HttpUrl$Builder;") { vm, args in
             let builder = try vm.url(args, 0, "HttpUrl.Builder.addPathSegments")
             let path = vm.text(args, 1)
-            builder.segments += path.split(separator: "/").map { String($0).removingPercentEncoding ?? String($0) }
+            for segment in path.split(separator: "/", omittingEmptySubsequences: true) {
+                NativeHttpUrl.pushPathSegment(String(segment), to: builder)
+            }
             return .object(vm.handle(args, 0))
         }
         register("okhttp3.HttpUrl$Builder.setPathSegment(ILjava/lang/String;)Lokhttp3/HttpUrl$Builder;") { vm, args in
@@ -482,7 +697,10 @@ extension VirtualMachine {
         register("okhttp3.HttpUrl$Builder.addEncodedPathSegments(Ljava/lang/String;)Lokhttp3/HttpUrl$Builder;") { vm, args in
             let builder = try vm.url(args, 0, "HttpUrl.Builder.addEncodedPathSegments")
             let path = vm.text(args, 1)
-            builder.segments += path.split(separator: "/").map { String($0).removingPercentEncoding ?? String($0) }
+            for segment in path.split(separator: "/", omittingEmptySubsequences: true) {
+                let text = String(segment)
+                NativeHttpUrl.pushPathSegment(text.removingPercentEncoding ?? text, to: builder)
+            }
             return .object(vm.handle(args, 0))
         }
         register("okhttp3.HttpUrl$Builder.toString()Ljava/lang/String;") { vm, args in
@@ -1008,6 +1226,25 @@ extension VirtualMachine {
                 NativeRequestBody(Data(text.utf8), contentType: "application/x-www-form-urlencoded")
             ))
         }
+        register("okhttp3.FormBody.size()I") { vm, args in
+            let data = vm.payload(at: vm.handle(args, 0), as: NativeRequestBody.self)?.data ?? Data()
+            let text = String(decoding: data, as: UTF8.self)
+            return .int(text.isEmpty ? 0 : Int32(text.split(separator: "&").count))
+        }
+        for (method, index) in [("name", 0), ("value", 1)] {
+            register("okhttp3.FormBody.\(method)(I)Ljava/lang/String;") { vm, args in
+                let data = vm.payload(at: vm.handle(args, 0), as: NativeRequestBody.self)?.data ?? Data()
+                let fields = String(decoding: data, as: UTF8.self).split(separator: "&").map { piece -> (String, String) in
+                    let parts = piece.split(separator: "=", maxSplits: 1).map(String.init)
+                    let first = parts.first?.removingPercentEncoding ?? parts.first ?? ""
+                    let second = parts.count > 1 ? (parts[1].removingPercentEncoding ?? parts[1]) : ""
+                    return (first, second)
+                }
+                let position = Int(vm.int(args, 1))
+                guard fields.indices.contains(position) else { return .object(vm.stringHandle("")) }
+                return .object(vm.stringHandle(index == 0 ? fields[position].0 : fields[position].1))
+            }
+        }
 
         // ResponseBody
         register("okhttp3.ResponseBody.string()Ljava/lang/String;") { vm, args in
@@ -1022,6 +1259,10 @@ extension VirtualMachine {
         register("okhttp3.ResponseBody.byteStream()Ljava/io/InputStream;") { vm, args in
             let data = vm.payload(at: vm.handle(args, 0), as: Data.self) ?? Data()
             return .object(vm.allocateForeign("java.io.InputStream", data))
+        }
+        register("okhttp3.ResponseBody.charStream()Ljava/io/Reader;") { vm, args in
+            let data = vm.payload(at: vm.handle(args, 0), as: Data.self) ?? Data()
+            return .object(vm.allocateForeign("java.io.BufferedReader", NativeReader(String(decoding: data, as: UTF8.self))))
         }
         register("okhttp3.ResponseBody.contentType()Lokhttp3/MediaType;") { vm, args in
             .object(vm.allocateForeign("okhttp3.MediaType", NativeBox(0)))
@@ -1247,6 +1488,11 @@ extension VirtualMachine {
         }
 
         // The chain an interceptor is handed
+        for method in ["withReadTimeout", "withWriteTimeout", "withConnectTimeout", "withCallTimeout"] {
+            register("okhttp3.Interceptor$Chain.\(method)(ILjava/util/concurrent/TimeUnit;)Lokhttp3/Interceptor$Chain;") { vm, args in
+                .object(vm.handle(args, 0))
+            }
+        }
         register("okhttp3.Interceptor$Chain.request()Lokhttp3/Request;") { vm, args in
             guard let chain = vm.payload(at: vm.handle(args, 0), as: NativeChain.self) else {
                 throw InterpreterError.malformed("Chain.request")
@@ -1425,6 +1671,9 @@ extension VirtualMachine {
             }
             return .object(vm.allocateForeign("okhttp3.ResponseBody", data))
         }
+        register("okhttp3.ResponseBody$Companion.create([BLokhttp3/MediaType;)Lokhttp3/ResponseBody;") { vm, args in
+            .object(vm.allocateForeign("okhttp3.ResponseBody", vm.byteArrayData(vm.handle(args, 1))))
+        }
         register("okhttp3.ResponseBody$Companion.create(Ljava/lang/String;Lokhttp3/MediaType;)Lokhttp3/ResponseBody;") { vm, args in
             let text = vm.string(at: vm.handle(args, 1)) ?? ""
             return .object(vm.allocateForeign("okhttp3.ResponseBody", Data(text.utf8)))
@@ -1599,6 +1848,89 @@ extension VirtualMachine {
                 source.offset = source.data.count
                 return .object(vm.allocateForeign("okio.ByteString", NativeSource(bytes)))
             }
+            register("\(owner).readByte()B") { vm, args in
+                guard let source = vm.payload(at: vm.handle(args, 0), as: NativeSource.self),
+                      source.offset < source.data.count
+                else { return .int(-1) }
+                let byte = source.data[source.offset]
+                source.offset += 1
+                return .int(Int32(Int8(bitPattern: byte)))
+            }
+            register("\(owner).readByteArray(J)[B") { vm, args in
+                guard let source = vm.payload(at: vm.handle(args, 0), as: NativeSource.self) else { return .object(0) }
+                let wanted = max(Int(vm.long(args, 1)), 0)
+                let available = max(source.data.count - source.offset, 0)
+                let count = min(wanted, available)
+                let slice = [UInt8](source.data[source.offset..<(source.offset + count)])
+                source.offset += count
+                return .object(vm.byteArray(Data(slice)))
+            }
+            register("\(owner).readUtf8(J)Ljava/lang/String;") { vm, args in
+                guard let source = vm.payload(at: vm.handle(args, 0), as: NativeSource.self) else { return .object(0) }
+                let wanted = max(Int(vm.long(args, 1)), 0)
+                let available = max(source.data.count - source.offset, 0)
+                let count = min(wanted, available)
+                let slice = source.data[source.offset..<(source.offset + count)]
+                source.offset += count
+                return .object(vm.stringHandle(String(decoding: slice, as: UTF8.self)))
+            }
+            register("\(owner).skip(J)V") { vm, args in
+                if let source = vm.payload(at: vm.handle(args, 0), as: NativeSource.self) {
+                    source.offset = min(source.data.count, source.offset + max(Int(vm.long(args, 1)), 0))
+                }
+                return .void
+            }
+            register("\(owner).readInt()I") { vm, args in
+                guard let source = vm.payload(at: vm.handle(args, 0), as: NativeSource.self),
+                      source.offset + 4 <= source.data.count
+                else { return .int(0) }
+                let slice = source.data[source.offset..<(source.offset + 4)]
+                source.offset += 4
+                let value = slice.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+                return .int(Int32(bitPattern: value))
+            }
+            register("\(owner).readIntLe()I") { vm, args in
+                guard let source = vm.payload(at: vm.handle(args, 0), as: NativeSource.self),
+                      source.offset + 4 <= source.data.count
+                else { return .int(0) }
+                let slice = source.data[source.offset..<(source.offset + 4)]
+                source.offset += 4
+                var value: UInt32 = 0
+                for (index, byte) in slice.enumerated() {
+                    value |= UInt32(byte) << UInt32(index * 8)
+                }
+                return .int(Int32(bitPattern: value))
+            }
+            register("\(owner).readLong()J") { vm, args in
+                guard let source = vm.payload(at: vm.handle(args, 0), as: NativeSource.self),
+                      source.offset + 8 <= source.data.count
+                else { return .long(0) }
+                let slice = source.data[source.offset..<(source.offset + 8)]
+                source.offset += 8
+                let value = slice.reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+                return .long(Int64(bitPattern: value))
+            }
+            register("\(owner).readLongLe()J") { vm, args in
+                guard let source = vm.payload(at: vm.handle(args, 0), as: NativeSource.self),
+                      source.offset + 8 <= source.data.count
+                else { return .long(0) }
+                let slice = source.data[source.offset..<(source.offset + 8)]
+                source.offset += 8
+                var value: UInt64 = 0
+                for (index, byte) in slice.enumerated() {
+                    value |= UInt64(byte) << UInt64(index * 8)
+                }
+                return .long(Int64(bitPattern: value))
+            }
+            register("\(owner).readShort()S") { vm, args in
+                guard let source = vm.payload(at: vm.handle(args, 0), as: NativeSource.self),
+                      source.offset + 2 <= source.data.count
+                else { return .int(0) }
+                let high = UInt16(source.data[source.offset])
+                let low = UInt16(source.data[source.offset + 1])
+                source.offset += 2
+                return .int(Int32(UInt16(high << 8 | low)))
+            }
         }
         register("okio.BufferedSource.buffer()Lokio/Buffer;") { vm, args in
             let source = vm.payload(at: vm.handle(args, 0), as: NativeSource.self)?.remaining ?? Data()
@@ -1754,6 +2086,15 @@ extension VirtualMachine {
             source.offset += taken
             return .long(Int64(taken))
         }
+        register("okio.Buffer.writeAll(Lokio/Source;)J") { vm, args in
+            guard let buffer = vm.payload(at: vm.handle(args, 0), as: NativeSource.self),
+                  let incoming = vm.payload(at: vm.handle(args, 1), as: NativeSource.self)
+            else { return .long(0) }
+            let data = incoming.remaining
+            buffer.data.append(data)
+            incoming.offset = incoming.data.count
+            return .long(Int64(data.count))
+        }
         register("okio.Buffer.skip(J)V") { vm, args in
             if let source = vm.payload(at: vm.handle(args, 0), as: NativeSource.self) {
                 source.offset = min(source.data.count, source.offset + Int(vm.long(args, 1)))
@@ -1833,6 +2174,19 @@ extension VirtualMachine {
             throw InterpreterError.malformed("\(name) on a value that is not a URL")
         }
         return url
+    }
+
+    func cookieHeader(for url: URL, existing: String?) -> String? {
+        guard let stored = WebCookieStore.shared.header(for: url) else { return existing }
+        guard let existing, !existing.isEmpty else { return stored }
+        let present = Set(existing.split(separator: ";").compactMap { piece in
+            piece.split(separator: "=", maxSplits: 1).first.map { $0.trimmingCharacters(in: .whitespaces) }
+        })
+        let additions = stored.split(separator: ";").map(String.init).filter { piece in
+            let name = piece.split(separator: "=", maxSplits: 1).first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+            return !present.contains(name)
+        }
+        return additions.isEmpty ? existing : existing + "; " + additions.joined(separator: "; ")
     }
 
     func urlHandle(_ text: String) -> RuntimeValue {
@@ -1971,7 +2325,29 @@ extension VirtualMachine {
             throw InterpreterError.javaException("IllegalArgumentException: unexpected url \(request.url.string)")
         }
 
-        var result = try fetch(request: request, url: url, requestHandle: requestHandle)
+        var result: NativeResponse
+        WebCookieStore.shared.syncFromWebKitIfNeeded()
+        var networkAttempt = 0
+        while true {
+            do {
+                if request.method == "GET",
+                   url.host?.lowercased() == "firestore.googleapis.com",
+                   url.path.contains("/Listen/channel") {
+                    result = try fetchStreaming(request: request, url: url, requestHandle: requestHandle)
+                } else {
+                    result = try fetch(request: request, url: url, requestHandle: requestHandle)
+                }
+                break
+            } catch {
+                networkAttempt += 1
+                // OkHttp retries a failed idempotent connection once before giving up.
+                if networkAttempt == 1, request.method == "GET", request.body == nil {
+                    Thread.sleep(forTimeInterval: 0.3)
+                    continue
+                }
+                throw error
+            }
+        }
         if looksLikeChallenge(result), let solve = webChallenge {
             let userAgent = request.headers.value("User-Agent") ?? browserUserAgent
             if let outcome = solve(url.absoluteString, userAgent) {
@@ -1979,9 +2355,114 @@ extension VirtualMachine {
                     WebCookieStore.shared.store(cookie)
                 }
                 result = try fetch(request: request, url: url, requestHandle: requestHandle)
+                // Cloudflare may keep refusing the URL session's TLS fingerprint even with the
+                // clearance a WKWebView earned. A fetch inside the browser page uses its own
+                // connection and cookies, for JSON APIs and images as well as HTML.
+                let stillBlocked = looksLikeChallenge(result) || result.code == 403 || result.code == 503
+                    || result.code == 429 || result.code == 0
+                if stillBlocked {
+                    var replaced = false
+                    if let fetch = webFetch {
+                        var browserHeaders: [String: String] = [:]
+                        let skipped: Set<String> = [
+                            "cookie", "user-agent", "host", "content-length", "connection", "accept-encoding",
+                        ]
+                        for (name, value) in request.headers.entries where !skipped.contains(name.lowercased()) {
+                            browserHeaders[name] = value
+                        }
+                        if let fetched = fetch(
+                            url.absoluteString,
+                            userAgent,
+                            request.method,
+                            browserHeaders,
+                            request.body
+                        ), fetched.code > 0, !fetched.body.isEmpty {
+                            let headers = NativeHeaders()
+                            for (name, value) in fetched.headers {
+                                let lower = name.lowercased()
+                                if lower == "content-encoding" || lower == "content-length"
+                                    || lower == "transfer-encoding" { continue }
+                                headers.entries.append((name, value))
+                            }
+                            let response = NativeResponse(
+                                code: fetched.code,
+                                message: HTTPURLResponse.localizedString(forStatusCode: fetched.code),
+                                headers: headers,
+                                body: fetched.body,
+                                request: requestHandle
+                            )
+                            if let finalURL = NativeHttpUrl(fetched.url), finalURL.string != request.url.string {
+                                let redirected = request.copy()
+                                redirected.url = finalURL
+                                response.request = allocateForeign("okhttp3.Request", redirected)
+                            }
+                            result = response
+                            replaced = true
+                        }
+                    }
+                    if !replaced, request.method == "GET", request.body == nil,
+                       !outcome.html.isEmpty, !outcome.isChallenge {
+                        let headers = NativeHeaders()
+                        headers.set("Content-Type", "text/html; charset=utf-8")
+                        let page = NativeResponse(
+                            code: 200,
+                            message: "OK",
+                            headers: headers,
+                            body: Data(outcome.html.utf8),
+                            request: requestHandle
+                        )
+                        if let finalURL = NativeHttpUrl(outcome.finalURL), finalURL.string != request.url.string {
+                            let redirected = request.copy()
+                            redirected.url = finalURL
+                            page.request = allocateForeign("okhttp3.Request", redirected)
+                        }
+                        result = page
+                    }
+                }
             }
         }
         return allocateForeign("okhttp3.Response", result)
+    }
+
+    /// One streaming trip to the network: the early bytes of a response that
+    /// stays open, returned once the burst has gone quiet.
+    private func fetchStreaming(request: NativeRequest, url: URL, requestHandle: UInt32) throws -> NativeResponse {
+        var urlRequest = URLRequest(url: url)
+        urlRequest.httpMethod = request.method
+        for (name, value) in request.headers.entries {
+            urlRequest.addValue(value, forHTTPHeaderField: name)
+        }
+        if request.headers.value("User-Agent") == nil {
+            urlRequest.setValue(browserUserAgent, forHTTPHeaderField: "User-Agent")
+        }
+        if let cookie = cookieHeader(for: url, existing: request.headers.value("Cookie")) {
+            urlRequest.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
+        let collector = NativeStreamingCollector()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        let session = URLSession(configuration: configuration, delegate: collector, delegateQueue: nil)
+        let task = session.dataTask(with: urlRequest)
+        let (response, data, failure) = collector.waitForResponse(task: task, session: session)
+        if let response {
+            let headers = NativeHeaders()
+            for (key, value) in response.allHeaderFields {
+                headers.entries.append(("\(key)", "\(value)"))
+            }
+            let body = data ?? Data()
+            return NativeResponse(
+                code: response.statusCode,
+                message: HTTPURLResponse.localizedString(forStatusCode: response.statusCode),
+                headers: headers,
+                body: body,
+                request: requestHandle
+            )
+        }
+        if let failure {
+            throw InterpreterError.javaException("IOException: \(failure.localizedDescription)")
+        }
+        throw InterpreterError.javaException("IOException: the request did not complete")
     }
 
     /// One trip to the network: the headers, the cookies either way, and the
@@ -2001,8 +2482,8 @@ extension VirtualMachine {
         if request.headers.value("User-Agent") == nil {
             urlRequest.setValue(browserUserAgent, forHTTPHeaderField: "User-Agent")
         }
-        if request.headers.value("Cookie") == nil, let cookies = WebCookieStore.shared.header(for: url) {
-            urlRequest.setValue(cookies, forHTTPHeaderField: "Cookie")
+        if let cookie = cookieHeader(for: url, existing: request.headers.value("Cookie")) {
+            urlRequest.setValue(cookie, forHTTPHeaderField: "Cookie")
         }
         if ProcessInfo.processInfo.environment["YOMU_HTTP_TRACE"] != nil {
             var line = "[http] \(request.method) \(request.url.string) type=\(request.contentType ?? "-") headers=\(request.headers.entries.map { "\($0.0)=\($0.1)" }.joined(separator: "; "))"
@@ -2015,23 +2496,14 @@ extension VirtualMachine {
         let semaphore = DispatchSemaphore(value: 0)
         var result: NativeResponse?
         var responseURL: URLResponse?
+        var failure: Error?
 
-        let task = URLSession.shared.dataTask(with: urlRequest) { data, response, error in
+        let task = extensionHTTPSession.dataTask(with: urlRequest) { data, response, error in
             defer { semaphore.signal() }
             responseURL = response
+            failure = error
 
-            guard let http = response as? HTTPURLResponse else {
-                if let error {
-                    result = NativeResponse(
-                        code: 0,
-                        message: error.localizedDescription,
-                        headers: NativeHeaders(),
-                        body: Data(),
-                        request: requestHandle
-                    )
-                }
-                return
-            }
+            guard let http = response as? HTTPURLResponse else { return }
 
             let headers = NativeHeaders()
             for (key, value) in http.allHeaderFields {
@@ -2049,6 +2521,9 @@ extension VirtualMachine {
         task.resume()
         semaphore.wait()
 
+        if let failure, result == nil {
+            throw InterpreterError.javaException("IOException: \(failure.localizedDescription)")
+        }
         guard let result else {
             throw InterpreterError.javaException("IOException: the request did not complete")
         }
@@ -2064,20 +2539,27 @@ extension VirtualMachine {
             redirected.url = parsed
             result.request = allocateForeign("okhttp3.Request", redirected)
         }
-        WebCookieStore.shared.store(response: responseURL, for: url)
+        WebCookieStore.shared.store(response: responseURL, for: (responseURL as? HTTPURLResponse)?.url ?? url)
         return result
     }
 
     /// Whether a response is the challenge page a browser has to clear — the
-    /// 403 or 503 Cloudflare sends, or the 200 page some sites put in its place.
+    /// 403, 429 or 503 Cloudflare sends, the 200 page some sites put in its place,
+    /// or Anubis's proof-of-work page.
     private func looksLikeChallenge(_ response: NativeResponse) -> Bool {
         if response.headers.value("cf-mitigated")?.lowercased() == "challenge" { return true }
-        let text = String(decoding: response.body.prefix(8192), as: UTF8.self).lowercased()
+        let text = String(decoding: response.body.prefix(65536), as: UTF8.self).lowercased()
+        if response.code == 200, response.request != 0,
+           let request = payload(at: response.request, as: NativeRequest.self),
+           URL(string: request.url.string)?.path.hasPrefix("/.within.website/") == true,
+           text.contains("anubis") {
+            return true
+        }
         if text.contains("challenge-platform") || text.contains("cf-chl")
             || text.contains("just a moment") || text.contains("checking your browser") {
-            return response.code == 0 || response.code == 200 || response.code == 403 || response.code == 503
+            return response.code == 0 || response.code == 200 || response.code == 403 || response.code == 429 || response.code == 503
         }
-        guard response.code == 403 || response.code == 503 else { return false }
+        guard response.code == 403 || response.code == 429 || response.code == 503 else { return false }
         if text.contains("attention required") || text.contains("enable javascript and cookies") {
             return true
         }

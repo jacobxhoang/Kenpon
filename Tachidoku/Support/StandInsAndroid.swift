@@ -174,6 +174,11 @@ extension VirtualMachine {
             try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
             return .object(vm.allocateForeign("java.io.File", NativeFile(path)))
         }
+        register("\(context).getExternalCacheDir()Ljava/io/File;") { vm, _ in
+            let path = (NSTemporaryDirectory() as NSString).appendingPathComponent("YomuExternalCache")
+            try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+            return .object(vm.allocateForeign("java.io.File", NativeFile(path)))
+        }
         register("\(context).getExternalFilesDir(Ljava/lang/String;)Ljava/io/File;") { vm, args in
             var path = (NSTemporaryDirectory() as NSString).appendingPathComponent("YomuExternal")
             let type = vm.text(args, 1)

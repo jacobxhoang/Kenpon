@@ -523,7 +523,7 @@ extension VirtualMachine {
     private func installJavaNetStandIns() {
         // java.net.URI
         let uri = "java.net.URI"
-        register("\(uri).create(Ljava/lang/String;)\(uri);") { vm, args in
+        register("\(uri).create(Ljava/lang/String;)Ljava/net/URI;") { vm, args in
             .object(vm.allocateForeign(uri, NativeURI(vm.text(args, 0))))
         }
         register("\(uri).getScheme()Ljava/lang/String;") { vm, args in
@@ -599,21 +599,38 @@ extension VirtualMachine {
             guard let value = vm.payload(at: vm.handle(args, 0), as: NativeURI.self) else { return .object(0) }
             return .object(vm.allocateForeign("java.net.URL", NativeURL(value.text)))
         }
-        register("\(uri).resolve(Ljava/lang/String;)\(uri);") { vm, args in
+        register("\(uri).resolve(Ljava/lang/String;)Ljava/net/URI;") { vm, args in
             let base = vm.payload(at: vm.handle(args, 0), as: NativeURI.self)?.text ?? ""
             let relative = vm.text(args, 1)
             let resolved = URL(string: relative, relativeTo: URL(string: base))?.absoluteString ?? relative
             return .object(vm.allocateForeign(uri, NativeURI(resolved)))
         }
-        register("\(uri).resolve(\(uri);)\(uri);") { vm, args in
+        register("\(uri).resolve(Ljava/net/URI;)Ljava/net/URI;") { vm, args in
             let base = vm.payload(at: vm.handle(args, 0), as: NativeURI.self)?.text ?? ""
             let relative = vm.payload(at: vm.handle(args, 1), as: NativeURI.self)?.text ?? ""
             let resolved = URL(string: relative, relativeTo: URL(string: base))?.absoluteString ?? relative
             return .object(vm.allocateForeign(uri, NativeURI(resolved)))
         }
-        register("\(uri).normalize()\(uri);") { vm, args in
+        register("\(uri).relativize(Ljava/net/URI;)Ljava/net/URI;") { vm, args in
+            let base = vm.payload(at: vm.handle(args, 0), as: NativeURI.self)?.text ?? ""
+            let target = vm.payload(at: vm.handle(args, 1), as: NativeURI.self)?.text ?? ""
+            var result = target
+            if !base.isEmpty, target.hasPrefix(base) {
+                result = String(target.dropFirst(base.count))
+            }
+            return .object(vm.allocateForeign(uri, NativeURI(result)))
+        }
+        register("\(uri).normalize()Ljava/net/URI;") { vm, args in
             guard let value = vm.payload(at: vm.handle(args, 0), as: NativeURI.self) else { return .object(0) }
             return .object(vm.allocateForeign(uri, NativeURI(value.text)))
+        }
+        register("\(uri).toString()Ljava/lang/String;") { vm, args in
+            let value = vm.payload(at: vm.handle(args, 0), as: NativeURI.self)?.text ?? ""
+            return .object(vm.stringHandle(value))
+        }
+        register("\(uri).toASCIIString()Ljava/lang/String;") { vm, args in
+            let value = vm.payload(at: vm.handle(args, 0), as: NativeURI.self)?.text ?? ""
+            return .object(vm.stringHandle(value))
         }
         register("\(uri).equals(Ljava/lang/Object;)Z") { vm, args in
             let left = vm.payload(at: vm.handle(args, 0), as: NativeURI.self)?.text
@@ -624,7 +641,7 @@ extension VirtualMachine {
             guard let value = vm.payload(at: vm.handle(args, 0), as: NativeURI.self) else { return .int(0) }
             return .int(vm.valueHash(vm.stringHandle(value.text)))
         }
-        register("\(uri).compareTo(\(uri);)I") { vm, args in
+        register("\(uri).compareTo(Ljava/net/URI;)I") { vm, args in
             let left = vm.payload(at: vm.handle(args, 0), as: NativeURI.self)?.text ?? ""
             let right = vm.payload(at: vm.handle(args, 1), as: NativeURI.self)?.text ?? ""
             return .int(vm.javaCompare(left, right))

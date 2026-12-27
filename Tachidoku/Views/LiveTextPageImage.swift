@@ -13,15 +13,22 @@ import VisionKit
 struct LiveTextPageImage: UIViewRepresentable {
     let image: UIImage
     var liveTextEnabled = true
+    var contentMode: UIView.ContentMode = .scaleAspectFit
+
+    init(image: UIImage, liveTextEnabled: Bool = true, contentMode: UIView.ContentMode = .scaleAspectFit) {
+        self.image = image
+        self.liveTextEnabled = liveTextEnabled
+        self.contentMode = contentMode
+    }
 
     func makeUIView(context: Context) -> LiveTextImageView {
         let view = LiveTextImageView()
-        view.setImage(image, liveTextEnabled: liveTextEnabled)
+        view.setImage(image, liveTextEnabled: liveTextEnabled, contentMode: contentMode)
         return view
     }
 
     func updateUIView(_ view: LiveTextImageView, context: Context) {
-        view.setImage(image, liveTextEnabled: liveTextEnabled)
+        view.setImage(image, liveTextEnabled: liveTextEnabled, contentMode: contentMode)
     }
 
     static func dismantleUIView(_ view: LiveTextImageView, coordinator: ()) {
@@ -104,7 +111,7 @@ final class LiveTextImageView: UIView {
         }
     }
 
-    func setImage(_ image: UIImage, liveTextEnabled: Bool) {
+    func setImage(_ image: UIImage, liveTextEnabled: Bool, contentMode: UIView.ContentMode = .scaleAspectFit) {
         let enabled = liveTextEnabled && ImageAnalyzer.isSupported
         if currentImage !== image {
             currentImage = image
@@ -112,6 +119,7 @@ final class LiveTextImageView: UIView {
             interaction.analysis = nil
             cancelInFlight()
         }
+        imageView.contentMode = contentMode
         liveTextOn = enabled
         interaction.preferredInteractionTypes = enabled ? .textSelection : []
         startAnalysisIfNeeded()

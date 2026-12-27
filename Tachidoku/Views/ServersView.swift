@@ -13,6 +13,7 @@ struct ServersView: View {
 
     var body: some View {
         List {
+            Group {
             Section {
                 if store.settings.servers.isEmpty {
                     Text("No servers yet.")
@@ -48,7 +49,10 @@ struct ServersView: View {
                     Label("Add server", systemImage: "plus")
                 }
             }
+            }
+            .themedListRow()
         }
+        .themedScreenBackground()
         .navigationTitle("Servers")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showsAdd) {
@@ -74,6 +78,7 @@ private struct ServerForm: View {
 
     var body: some View {
         Form {
+            Group {
             Section {
                 Picker("Type", selection: $account.kind) {
                     ForEach(ServerAccount.Kind.allCases) { kind in
@@ -98,7 +103,10 @@ private struct ServerForm: View {
                     .autocorrectionDisabled()
                 SecureField("Password", text: $account.password)
             }
+            }
+            .themedListRow()
         }
+        .themedScreenBackground()
         .navigationTitle("Add server")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
