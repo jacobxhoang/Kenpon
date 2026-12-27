@@ -15,6 +15,9 @@ struct RootView: View {
     @State private var lockedTab: AppTab?
     @State private var isAuthenticating = false
     @State private var authMessage: String?
+    /// Only a launch or coming back from the background asks for Face ID on its own;
+    /// the scene turning active again as the system prompt closes must not ask again.
+    @State private var promptsWhenActive = true
     @AccessibilityFocusState private var unlockFocused: Bool
 
     private var isShowingLock: Bool {
@@ -80,11 +83,14 @@ struct RootView: View {
                 // when it comes back to the front.
                 AppLog.info(.app, "App became active")
                 Task { await store.runScheduledBackupIfNeeded() }
-                checkLock(store.selectedTab)
+                let prompt = promptsWhenActive
+                promptsWhenActive = false
+                checkLock(store.selectedTab, prompt: prompt)
             case .background:
                 // A locked tab asks again after the app has been put away.
                 AppLog.info(.app, "App moved to the background")
                 unlockedTabs.removeAll()
+                promptsWhenActive = true
                 if needsLock(store.selectedTab) {
                     lockedTab = store.selectedTab
                 }
@@ -172,16 +178,19 @@ struct RootView: View {
         }
     }
 
-    private func checkLock(_ tab: AppTab) {
+    private func checkLock(_ tab: AppTab, prompt: Bool = true) {
         guard needsLock(tab), !unlockedTabs.contains(tab) else {
             if lockedTab == tab { lockedTab = nil }
             return
         }
         lockedTab = tab
-        authenticate(tab)
+        if prompt {
+            authenticate(tab)
+        }
     }
 
     private func authenticate(_ tab: AppTab) {
+        guard !isAuthenticating else { return }
         let context = LAContext()
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {

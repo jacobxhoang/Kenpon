@@ -32,7 +32,7 @@ struct MangaModelTests {
     }
 
     @Test func bylineNamesBothWhenTheyDiffer() {
-        #expect(manga(author: "Aiko", artist: "Ben").byline == "Aiko · Ben")
+        #expect(manga(author: "Aiko", artist: "Ben").byline == "Aiko, Ben")
     }
 
     @Test func bylineNamesOneOnce() {

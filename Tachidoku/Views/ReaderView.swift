@@ -124,6 +124,10 @@ struct ReaderView: View {
     @State var showsSettings = false
     /// Whether the brightness slider is open beneath the reader's top bar.
     @State var showsBrightness = false
+    /// How far the reader has been dragged in from the left edge to go back to the page
+    /// it was opened from.
+    @State var edgeSwipeOffset: CGFloat = 0
+    @State var edgeSwipeDismissing = false
 
     /// When the chapter came on screen. The time until it leaves, or the app goes behind another,
     /// is added to the reading statistics.
@@ -334,6 +338,7 @@ struct ReaderView: View {
                 .transition(.opacity)
             }
         }
+        .offset(x: edgeSwipeOffset)
         .statusBarHidden(store.settings.aidoku.isReaderFullscreen || !showChrome)
         .persistentSystemOverlays(store.settings.aidoku.isReaderFullscreen ? .hidden : .automatic)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: store.settings.readerBackground)
@@ -346,6 +351,15 @@ struct ReaderView: View {
                     }
             }
         )
+        .background(
+            EdgeSwipeBackGesture(
+                isEnabled: edgeSwipeEnabled,
+                onChanged: handleEdgeSwipeChanged,
+                onEnded: handleEdgeSwipeEnded,
+                onCancelled: cancelEdgeSwipe
+            )
+        )
+        .presentationBackground(.clear)
         .task(id: chapter.id) {
             // The chapter being left is added to the reading statistics before the next one loads.
             recordReadingTime()
@@ -1111,6 +1125,59 @@ struct ReaderView: View {
         )
     }
 
+    // MARK: - Edge swipe back
+
+    /// The edge gesture is off while one of the reader's sheets is up, and once the swipe
+    /// has begun taking the reader away.
+    var edgeSwipeEnabled: Bool {
+        !showsChapters && !showsSettings && !edgeSwipeDismissing
+    }
+
+    func handleEdgeSwipeChanged(translation: CGFloat, width: CGFloat) {
+        guard !edgeSwipeDismissing, width > 0 else { return }
+        let offset = min(max(translation, 0), width)
+        guard edgeSwipeOffset != offset else { return }
+        // Follows the finger exactly, with no animation lagging behind it.
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            edgeSwipeOffset = offset
+        }
+    }
+
+    func handleEdgeSwipeEnded(translation: CGFloat, velocity: CGFloat, width: CGFloat) {
+        guard !edgeSwipeDismissing, width > 0 else { return }
+        let distance = min(max(translation, edgeSwipeOffset), width)
+        if distance >= width * 0.3 || (velocity > 500 && distance > 24) {
+            completeEdgeSwipe(width: width)
+        } else {
+            cancelEdgeSwipe()
+        }
+    }
+
+    func cancelEdgeSwipe() {
+        guard !edgeSwipeDismissing else { return }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+            edgeSwipeOffset = 0
+        }
+    }
+
+    /// Slides the reader the rest of the way off to the right, uncovering the page it was
+    /// opened from, then closes it.
+    func completeEdgeSwipe(width: CGFloat) {
+        guard !edgeSwipeDismissing else { return }
+        edgeSwipeDismissing = true
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+            edgeSwipeOffset = width
+        }
+        Task { @MainActor in
+            if !reduceMotion {
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+            close()
+        }
+    }
+
     // MARK: - Actions
 
     func toggleChrome() {
@@ -1395,7 +1462,12 @@ struct ReaderView: View {
     /// chapter's transition page sits before its first page, the next one's after its last.
     func pastEndSwipe(horizontal: Bool) -> some Gesture {
         DragGesture(minimumDistance: 12)
-            .onChanged { _ in
+            .onChanged { value in
+                // A swipe from the left edge going right belongs to the edge swipe back.
+                if horizontal, value.startLocation.x <= EdgeSwipeBackGesture.edgeWidth,
+                   value.translation.width > 0 {
+                    return
+                }
                 if !swipeTracking {
                     swipeTracking = true
                     swipeBeganOnTransition = currentPageID == Self.chapterTransitionID
@@ -1414,6 +1486,8 @@ struct ReaderView: View {
                 let alongHorizontal = abs(dx) > abs(dy)
                 if horizontal {
                     guard alongHorizontal else { return }
+                    // A swipe from the left edge going right belongs to the edge swipe back.
+                    if value.startLocation.x <= EdgeSwipeBackGesture.edgeWidth, dx > 0 { return }
                     let left = dx < -44
                     let right = dx > 44
                     let forward = mode == .pagedRTL ? right : left

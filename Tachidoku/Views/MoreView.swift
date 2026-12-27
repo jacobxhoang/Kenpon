@@ -20,11 +20,6 @@ struct MoreView: View {
 
                 Section {
                     NavigationLink {
-                        GeneralSettingsView()
-                    } label: {
-                        Label("General", systemImage: "gearshape")
-                    }
-                    NavigationLink {
                         AppearanceSettingsView()
                     } label: {
                         Label("Appearance", systemImage: "textformat.size")

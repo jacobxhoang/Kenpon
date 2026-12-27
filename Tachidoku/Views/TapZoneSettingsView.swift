@@ -183,13 +183,21 @@ struct TapZoneSettingsView: View {
                 .frame(width: 28)
                 .accessibilityHidden(true)
 
+            Text(title)
+                .font(.body)
+                .foregroundStyle(theme.onBackground)
+
+            Spacer(minLength: 8)
+
             Picker(title, selection: selection) {
                 ForEach(TapZoneInvertOption.allCases) { option in
                     Text(option.title).tag(option)
                 }
             }
             .pickerStyle(.menu)
+            .labelsHidden()
             .tint(theme.primary)
+            .accessibilityLabel(title)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 4)

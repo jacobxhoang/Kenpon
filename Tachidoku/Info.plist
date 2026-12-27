@@ -36,6 +36,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Tachidoku uses Face ID to unlock the tabs you have locked.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Tachidoku connects to sources on your local network when one asks for it.</string>
 	<key>UIApplicationSceneManifest</key>

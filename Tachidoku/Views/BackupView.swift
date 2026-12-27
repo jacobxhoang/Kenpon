@@ -90,8 +90,6 @@ struct BackupView: View {
                 Toggle("Settings", isOn: $store.settings.aidoku.autoBackupSettings)
             } header: {
                 Text("Automatic backups include")
-            } footer: {
-                Text("Choose what each automatic backup keeps. Manual exports always include everything.")
             }
             }
             .themedListRow()

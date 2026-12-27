@@ -23,6 +23,20 @@ struct AppearanceSettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
+    @State private var showsDefaultTabChooser = false
+
+    /// The default tab choices offered: the last opened tab, then every tab shown.
+    private var defaultOptions: [DefaultTab] {
+        var options: [DefaultTab] = [.lastOpened]
+        for tab in AppTab.normalized(store.settings.tabs) {
+            let option = DefaultTab(tab: tab)
+            if !options.contains(option) { options.append(option) }
+        }
+        if !options.contains(store.settings.defaultTab), store.settings.defaultTab.tab != nil {
+            options.append(store.settings.defaultTab)
+        }
+        return options
+    }
 
     var body: some View {
         Form {
@@ -138,6 +152,29 @@ struct AppearanceSettingsView: View {
                     )
                 )
             }
+
+            Section {
+                NavigationLink {
+                    CustomizeTabsView()
+                } label: {
+                    LabeledContent {
+                        Text("\(AppTab.normalized(store.settings.tabs).count)")
+                    } label: {
+                        Label("Customize Tabs", systemImage: "rectangle.3.group")
+                    }
+                }
+                Button {
+                    showsDefaultTabChooser = true
+                } label: {
+                    LabeledContent {
+                        Text(store.settings.defaultTab.title)
+                    } label: {
+                        Label("Default Tab", systemImage: "rectangle.stack")
+                    }
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.primary)
+            }
             }
             .themedListRow()
         }
@@ -146,6 +183,22 @@ struct AppearanceSettingsView: View {
         .navigationTitle("Appearance")
         .settingsForm()
         .onChange(of: store.settings) { store.save() }
+        .sheet(isPresented: $showsDefaultTabChooser) {
+            DefaultTabChooser(
+                options: defaultOptions,
+                selection: store.settings.defaultTab,
+                onSelect: { option in
+                    store.settings.defaultTab = option
+                    store.save()
+                    showsDefaultTabChooser = false
+                },
+                onCancel: { showsDefaultTabChooser = false }
+            )
+            .presentationDetents([.medium])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(28)
+            .presentationBackground(.regularMaterial)
+        }
     }
 
     private var appearanceMode: Binding<AppearanceMode> {
@@ -365,8 +418,6 @@ struct LibrarySettingsView: View {
             Section {
                 Toggle("Lock Library", isOn: $store.settings.aidoku.lockLibrary)
                 Toggle("Lock History Tab", isOn: $store.settings.aidoku.lockHistoryTab)
-            } footer: {
-                Text("Locked tabs ask for Face ID or your passcode when opened, and lock again when the app goes to the background.")
             }
 
             Section("Categories") {
@@ -397,7 +448,6 @@ struct LibrarySettingsView: View {
 
 struct ReaderSettingsView: View {
     @Environment(AppStore.self) private var store
-    @State private var showsAutoWebtoonInfo = false
 
     private var backgroundOptions: [ReaderBackground] {
         [.black, .dim, .white, .system, .auto]
@@ -405,15 +455,6 @@ struct ReaderSettingsView: View {
 
     private func binding<T>(_ get: @escaping () -> T, _ set: @escaping (T) -> Void) -> Binding<T> {
         Binding(get: get, set: set)
-    }
-
-    private func titleWithSubtitle(_ title: String, _ subtitle: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-            Text(subtitle)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
     }
 
     var body: some View {
@@ -434,44 +475,23 @@ struct ReaderSettingsView: View {
                         Text(option.title).tag(option)
                     }
                 }
-                Toggle(isOn: binding(
+                Toggle("Show reading mode", isOn: binding(
                     { store.settings.aidoku.showsReadingModeOnStart },
                     { store.settings.aidoku.showsReadingModeOnStart = $0 }
-                )) {
-                    titleWithSubtitle("Show reading mode", "Briefly show current mode when reader is opened")
-                }
-                Toggle(isOn: binding(
+                ))
+                Toggle("Show tap zones overlay", isOn: binding(
                     { store.settings.aidoku.showsTapZonesOnStart },
                     { store.settings.aidoku.showsTapZonesOnStart = $0 }
-                )) {
-                    titleWithSubtitle("Show tap zones overlay", "Briefly show when reader is opened")
-                }
+                ))
                 Toggle("Animate page transitions", isOn: binding(
                     { store.settings.aidoku.animatePageTransitions },
                     { store.settings.aidoku.animatePageTransitions = $0 }
                 ))
-                Toggle(isOn: binding(
+                Toggle("Load ahead only on Wi-Fi", isOn: binding(
                     { store.settings.aidoku.loadsAheadOnlyOnWifi },
                     { store.settings.aidoku.loadsAheadOnlyOnWifi = $0 }
-                )) {
-                    titleWithSubtitle(
-                        "Load ahead only on Wi-Fi",
-                        "Saves mobile data by loading only the pages near the one you're reading"
-                    )
-                }
-                HStack(spacing: 8) {
-                    Toggle("Auto Webtoon Mode", isOn: $store.settings.autoWebtoonMode)
-                    Button {
-                        showsAutoWebtoonInfo = true
-                    } label: {
-                        Image(systemName: "info.circle")
-                            .foregroundStyle(.tint)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("About Auto Webtoon Mode")
-                }
+                ))
+                Toggle("Auto Webtoon Mode", isOn: $store.settings.autoWebtoonMode)
                 Toggle("Downsample Images", isOn: $store.settings.aidoku.downsampleImages)
             } header: {
                 Text("Reader")
@@ -494,15 +514,6 @@ struct ReaderSettingsView: View {
                 ))
                 Toggle("Keep screen on", isOn: $store.settings.keepScreenOn)
                 Toggle("Show page number", isOn: $store.settings.showPageNumber)
-            }
-
-            Section("E-Ink") {
-                Toggle(isOn: binding(
-                    { store.settings.aidoku.flashesOnPageChange },
-                    { store.settings.aidoku.flashesOnPageChange = $0 }
-                )) {
-                    titleWithSubtitle("Flash on page change", "Reduces ghosting on e-ink displays")
-                }
             }
 
             Section("Reading") {
@@ -662,13 +673,6 @@ struct ReaderSettingsView: View {
                     { store.settings.aidoku.disablesWebtoonZoomOut = $0 }
                 ))
                 Toggle("Infinite Vertical Scroll", isOn: $store.settings.aidoku.verticalInfiniteScroll)
-                Toggle("Auto Scroll", isOn: $store.settings.aidoku.autoScroll)
-                Stepper(
-                    "Auto Scroll Speed: \(store.settings.aidoku.autoScrollSpeed)",
-                    value: $store.settings.aidoku.autoScrollSpeed,
-                    in: 1...10
-                )
-                .disabled(!store.settings.aidoku.autoScroll)
             }
 
             Section {
@@ -708,11 +712,6 @@ struct ReaderSettingsView: View {
             if store.settings.doublePage != doublePage {
                 store.settings.doublePage = doublePage
             }
-        }
-        .alert("Auto Webtoon Mode", isPresented: $showsAutoWebtoonInfo) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Automatically enable Webtoon mode if the entry's tags contain webtoon, long strip, manhwa.\nIf you read both manga and webtoons, it's recommended to set your default reading mode to paged mode and enable this option.")
         }
     }
 }

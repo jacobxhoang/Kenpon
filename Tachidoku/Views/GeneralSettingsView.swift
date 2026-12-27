@@ -2,84 +2,14 @@
 //  GeneralSettingsView.swift
 //  Yomu
 //
-//  General settings: choosing which tabs sit in the tab bar, how they look, and
+//  Tab bar settings: choosing which tabs sit in the tab bar, how they look, and
 //  which tab the app opens on.
 //
 
 import SwiftUI
 
-struct GeneralSettingsView: View {
-    @Environment(AppStore.self) private var store
-    @State private var showsDefaultTabChooser = false
-
-    /// The default tab choices offered: the last opened tab, then every tab shown.
-    private var defaultOptions: [DefaultTab] {
-        var options: [DefaultTab] = [.lastOpened]
-        for tab in AppTab.normalized(store.settings.tabs) {
-            let option = DefaultTab(tab: tab)
-            if !options.contains(option) { options.append(option) }
-        }
-        if !options.contains(store.settings.defaultTab), store.settings.defaultTab.tab != nil {
-            options.append(store.settings.defaultTab)
-        }
-        return options
-    }
-
-    var body: some View {
-        Form {
-            Group {
-            Section {
-                NavigationLink {
-                    CustomizeTabsView()
-                } label: {
-                    LabeledContent {
-                        Text("\(AppTab.normalized(store.settings.tabs).count)")
-                    } label: {
-                        Label("Customize Tabs", systemImage: "rectangle.3.group")
-                    }
-                }
-                Button {
-                    showsDefaultTabChooser = true
-                } label: {
-                    LabeledContent {
-                        Text(store.settings.defaultTab.title)
-                    } label: {
-                        Label("Default Tab", systemImage: "rectangle.stack")
-                    }
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.primary)
-            } footer: {
-                Text("Choose which tabs appear, their order, and the tab the app opens on.")
-            }
-            }
-            .themedListRow()
-        }
-        .themedScreenBackground()
-        .navigationTitle("General")
-        .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: store.settings) { store.save() }
-        .sheet(isPresented: $showsDefaultTabChooser) {
-            DefaultTabChooser(
-                options: defaultOptions,
-                selection: store.settings.defaultTab,
-                onSelect: { option in
-                    store.settings.defaultTab = option
-                    store.save()
-                    showsDefaultTabChooser = false
-                },
-                onCancel: { showsDefaultTabChooser = false }
-            )
-            .presentationDetents([.medium])
-            .presentationDragIndicator(.visible)
-            .presentationCornerRadius(28)
-            .presentationBackground(.regularMaterial)
-        }
-    }
-}
-
 /// The tab picker as a dark rounded sheet with a radio mark on the chosen tab.
-private struct DefaultTabChooser: View {
+struct DefaultTabChooser: View {
     let options: [DefaultTab]
     let selection: DefaultTab
     let onSelect: (DefaultTab) -> Void
