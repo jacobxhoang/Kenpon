@@ -479,14 +479,19 @@ final class ImageStore: @unchecked Sendable {
                 let (data, response) = result
 
                 if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                    AppLog.warning(.images, "Image \(url.absoluteString) answered HTTP \(http.statusCode)")
                     return nil
                 }
 
-                guard let image = self.prepared(data, maxWidth: maxWidth) else { return nil }
+                guard let image = self.prepared(data, maxWidth: maxWidth) else {
+                    AppLog.warning(.images, "Image \(url.absoluteString) could not be decoded (\(data.count) bytes)")
+                    return nil
+                }
                 try? data.write(to: file, options: .atomic)
                 self.noteWrite()
                 return image
             } catch {
+                AppLog.warning(.images, "Image \(url.absoluteString) failed: \(error.localizedDescription)")
                 return nil
             }
         }
@@ -503,11 +508,15 @@ final class ImageStore: @unchecked Sendable {
             }
             do {
                 let data = try await runtime.fetchCoverData(url: url)
-                guard let image = self.prepared(data, maxWidth: Self.coverWidth) else { return nil }
+                guard let image = self.prepared(data, maxWidth: Self.coverWidth) else {
+                    AppLog.warning(.images, "Cover \(url.absoluteString) could not be decoded")
+                    return nil
+                }
                 try? data.write(to: file, options: .atomic)
                 self.noteWrite()
                 return image
             } catch {
+                AppLog.warning(.images, "Cover \(url.absoluteString) failed: \(error.localizedDescription)")
                 return nil
             }
         }
@@ -539,11 +548,15 @@ final class ImageStore: @unchecked Sendable {
                     pageURL: url,
                     imageURL: imageUrl
                 )
-                guard let image = self.prepared(data, maxWidth: maxWidth) else { return nil }
+                guard let image = self.prepared(data, maxWidth: maxWidth) else {
+                    AppLog.warning(.images, "Page image \(index) could not be decoded (\(data.count) bytes)")
+                    return nil
+                }
                 try? data.write(to: file, options: .atomic)
                 self.noteWrite()
                 return image
             } catch {
+                AppLog.warning(.images, "Page image \(index) failed: \(error.localizedDescription)")
                 return nil
             }
         }
@@ -570,7 +583,10 @@ final class ImageStore: @unchecked Sendable {
                 )
                 let saved = URL(fileURLWithPath: cover.path)
                 let source = saved.standardizedFileURL == file.standardizedFileURL ? file : saved
-                guard let image = self.prepared(contentsOf: source, maxWidth: Self.coverWidth) else { return nil }
+                guard let image = self.prepared(contentsOf: source, maxWidth: Self.coverWidth) else {
+                    AppLog.warning(.images, "Cover \(url.absoluteString) could not be decoded")
+                    return nil
+                }
                 if source != file {
                     try? FileManager.default.removeItem(at: file)
                     try? FileManager.default.copyItem(at: source, to: file)
@@ -578,6 +594,7 @@ final class ImageStore: @unchecked Sendable {
                 self.noteWrite()
                 return image
             } catch {
+                AppLog.warning(.images, "Cover \(url.absoluteString) failed: \(error.localizedDescription)")
                 return nil
             }
         }
@@ -612,6 +629,7 @@ final class ImageStore: @unchecked Sendable {
                 let source = downloaded.standardizedFileURL == file.standardizedFileURL ? file : downloaded
                 guard let image = self.prepared(contentsOf: source, maxWidth: maxWidth) else {
                     if source == file { try? FileManager.default.removeItem(at: file) }
+                    AppLog.warning(.images, "Page image \(index) could not be decoded")
                     return nil
                 }
                 if source != file {
@@ -624,6 +642,7 @@ final class ImageStore: @unchecked Sendable {
             } catch {
                 // Don't leave a partial download where the next open would mistake it for cached.
                 try? FileManager.default.removeItem(at: file)
+                AppLog.warning(.images, "Page image \(index) failed: \(error.localizedDescription)")
                 return nil
             }
         }

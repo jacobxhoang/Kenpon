@@ -42,7 +42,7 @@ final class ScriptRuntime {
 
         if let exception = context.exception {
             context.exception = nil
-            print("[Yomu] Source runtime failed to start: \(exception.toString() ?? "")")
+            AppLog.error(.script, "Source runtime failed to start: \(exception.toString() ?? "")")
             return nil
         }
 
@@ -63,7 +63,7 @@ final class ScriptRuntime {
         context.setObject(done, forKeyedSubscript: "__nativeDone" as NSString)
 
         let log: @convention(block) (String) -> Void = { message in
-            print("[Yomu/source] \(message)")
+            AppLog.debug(.script, "JS: \(message)")
         }
         context.setObject(log, forKeyedSubscript: "__nativeLog" as NSString)
     }
@@ -91,6 +91,7 @@ final class ScriptRuntime {
         if let exception = context.exception {
             let message = exception.toString() ?? "The source could not be loaded."
             context.exception = nil
+            AppLog.error(.script, "Could not load the JavaScript source: \(message)")
             throw ScriptError(message: message)
         }
 
@@ -100,14 +101,17 @@ final class ScriptRuntime {
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let id = object["id"] as? String
         else {
+            AppLog.error(.script, "The JavaScript source did not say its id.")
             throw ScriptError(message: "The source could not be loaded.")
         }
 
-        return Descriptor(
+        let descriptor = Descriptor(
             id: id,
             name: object["name"] as? String ?? id,
             language: object["lang"] as? String ?? ""
         )
+        AppLog.info(.script, "Loaded JavaScript source \(descriptor.name) (\(descriptor.id))")
+        return descriptor
     }
 
     // MARK: - Calling a source
@@ -134,11 +138,20 @@ final class ScriptRuntime {
             self?.finish(requestID: requestID, ok: false, payload: "The source took too long to answer.")
         }
 
-        return try await withCheckedThrowingContinuation { continuation in
-            lock.lock()
-            pending[requestID] = continuation
-            invoke.call(withArguments: [sourceID, function, argumentsJSON, requestID])
-            lock.unlock()
+        let started = Date()
+        AppLog.debug(.script, "Calling \(function) on \(sourceID) (request \(requestID))")
+        do {
+            let value: Any = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Any, Error>) in
+                lock.lock()
+                pending[requestID] = continuation
+                invoke.call(withArguments: [sourceID, function, argumentsJSON, requestID])
+                lock.unlock()
+            }
+            AppLog.debug(.script, "Call \(function) on \(sourceID) finished in \(AppLog.elapsed(since: started))")
+            return value
+        } catch {
+            AppLog.error(.script, "Call \(function) on \(sourceID) failed after \(AppLog.elapsed(since: started)): \(error.localizedDescription)")
+            throw error
         }
     }
 
@@ -165,12 +178,16 @@ final class ScriptRuntime {
 
     private func startRequest(url: String, method: String, headersJSON: String, body: String, requestID: Int) {
         guard let target = URL(string: url) else {
+            AppLog.error(.script, "JS fetch got a bad URL: \(url)")
             resolve(requestID: requestID, status: 0, body: "Not a valid URL: \(url)")
             return
         }
 
+        let started = Date()
+        let httpMethod = method.isEmpty ? "GET" : method
+        AppLog.debug(.script, "JS fetch \(httpMethod) \(url)")
         var request = URLRequest(url: target)
-        request.httpMethod = method.isEmpty ? "GET" : method
+        request.httpMethod = httpMethod
         request.timeoutInterval = 30
 
         if let data = headersJSON.data(using: .utf8),
@@ -192,6 +209,14 @@ final class ScriptRuntime {
 
         URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let took = AppLog.elapsed(since: started)
+            if let error {
+                AppLog.error(.script, "JS fetch \(httpMethod) \(url) failed after \(took): \(error.localizedDescription)")
+            } else if status >= 400 {
+                AppLog.warning(.script, "JS fetch \(httpMethod) \(url) answered \(status) in \(took)")
+            } else {
+                AppLog.debug(.script, "JS fetch \(httpMethod) \(url) answered \(status) in \(took) (\(data?.count ?? 0) bytes)")
+            }
 
             var text = ""
             if let data {

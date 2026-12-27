@@ -2341,10 +2341,19 @@ extension VirtualMachine {
             register("\(owner).removeView(Landroid/view/View;)V") { _, _ in .void }
             register("\(owner).removeViewAt(I)V") { _, _ in .void }
         }
-        // android.util.Log: the app's log lines, which say nothing here.
-        for level in ["v", "d", "i", "w", "e", "wtf"] {
+        // android.util.Log: the app's log lines, written into the app log with their tag.
+        let logLevels: [(name: String, level: AppLogLevel)] = [
+            ("v", .debug), ("d", .debug), ("i", .info),
+            ("w", .warning), ("e", .error), ("wtf", .fault),
+        ]
+        for (name, level) in logLevels {
             for suffix in ["(Ljava/lang/String;Ljava/lang/String;)I", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I"] {
-                register("android.util.Log.\(level)\(suffix)") { _, _ in .int(0) }
+                register("android.util.Log.\(name)\(suffix)") { vm, args in
+                    let tag = vm.text(args, 0)
+                    let message = vm.text(args, 1)
+                    AppLog.log(level, .java, "[\(tag)] \(message)")
+                    return .int(0)
+                }
             }
         }
         register("android.util.Log.getStackTraceString(Ljava/lang/Throwable;)Ljava/lang/String;") { vm, args in
@@ -4986,8 +4995,16 @@ extension VirtualMachine {
                 return .void
             }
         }
-        register("java.lang.Throwable.printStackTrace()V") { _, _ in .void }
-        register("java.lang.Throwable.printStackTrace(Ljava/io/PrintStream;)V") { _, _ in .void }
+        register("java.lang.Throwable.printStackTrace()V") { vm, args in
+            let text = vm.stringValue(of: vm.handle(args, 0))
+            AppLog.warning(.java, "Exception: \(text)")
+            return .void
+        }
+        register("java.lang.Throwable.printStackTrace(Ljava/io/PrintStream;)V") { vm, args in
+            let text = vm.stringValue(of: vm.handle(args, 0))
+            AppLog.warning(.java, "Exception: \(text)")
+            return .void
+        }
         register("java.io.IOException.<init>(Ljava/lang/String;Ljava/lang/Throwable;)V") { vm, args in
             guard vm.handle(args, 0) != 0 else { throw InterpreterError.nullReference("IOException.<init>") }
             vm.foreign[vm.handle(args, 0)] = NativeThrowable(vm.string(at: vm.handle(args, 1)))

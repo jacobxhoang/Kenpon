@@ -102,6 +102,7 @@ nonisolated final class ExtensionRuntime: @unchecked Sendable {
             try await task.value
         } catch {
             lock.withLock { startTask = nil }
+            AppLog.error(.runtime, "Extension host failed to start: \(error.localizedDescription)")
             throw error
         }
     }
@@ -109,7 +110,13 @@ nonisolated final class ExtensionRuntime: @unchecked Sendable {
     /// Waits for the host to answer at all. The first screen stays behind its loading screen
     /// only until this returns: the host's environment and self-test start beside it.
     func waitUntilReady() async {
-        _ = try? await call("ready", as: HostReadyAnswer.self, priority: true)
+        let started = Date()
+        do {
+            _ = try await call("ready", as: HostReadyAnswer.self, priority: true)
+            AppLog.info(.runtime, "Extension host ready in \(AppLog.elapsed(since: started))")
+        } catch {
+            AppLog.error(.runtime, "Extension host didn't answer ready: \(error.localizedDescription)")
+        }
     }
 
     /// Calls a host method (see HostApi in the extension host) and decodes its JSON result.
@@ -122,22 +129,29 @@ nonisolated final class ExtensionRuntime: @unchecked Sendable {
     ) async throws -> Result {
         // JavaScript extensions run in their own runtime.
         if ModuleRuntime.handles(params) { return try await ModuleRuntime.shared.call(method, params, as: type) }
+        let started = Date()
+        let summary = AppLog.summary(params)
+        AppLog.debug(.runtime, "Host call \(method) started\(summary.isEmpty ? "" : " — \(summary)")")
         do {
             try await start()
             // Foundation's JSON writer is enough for the flat URL-parameter maps the host takes.
             let paramsJSON = (try? JSONSerialization.data(withJSONObject: params))
                 .flatMap { String(bytes: $0, encoding: .utf8) } ?? "{}"
             let data = await run(priority: priority) { Self.take(yomu_jvm_call(method, paramsJSON)) }
-            return try Self.decode(Result.self, from: data)
+            let result = try Self.decode(Result.self, from: data)
+            AppLog.debug(.runtime, "Host call \(method) finished in \(AppLog.elapsed(since: started))\(summary.isEmpty ? "" : " — \(summary)")")
+            return result
         } catch {
             let message = AppLogMessage.withoutAddresses(error.localizedDescription)
-            AppLogger.plugin.error("The extension host's \(method, privacy: .public) failed: \(message, privacy: .public)")
+            AppLog.error(.runtime, "Host call \(method) failed after \(AppLog.elapsed(since: started)): \(message)\(summary.isEmpty ? "" : " — \(summary)")")
             throw error
         }
     }
 
     /// Sends the host an event, in order, and passes its JSON answer to `then` on the event thread.
     func postEvent(_ method: String, _ params: [String: String], then: @escaping @Sendable (String) -> Void) {
+        let summary = AppLog.summary(params)
+        AppLog.debug(.runtime, "Host event \(method)\(summary.isEmpty ? "" : " — \(summary)")")
         let json = (try? JSONSerialization.data(withJSONObject: params))
             .flatMap { String(bytes: $0, encoding: .utf8) } ?? "{}"
         lock.withLock {
@@ -152,7 +166,12 @@ nonisolated final class ExtensionRuntime: @unchecked Sendable {
     // MARK: - Startup
 
     private func boot() async throws {
-        guard isBundled else { throw RuntimeError.notBundled }
+        guard isBundled else {
+            AppLog.info(.runtime, "Extension host runtime is not in this build.")
+            throw RuntimeError.notBundled
+        }
+        let started = Date()
+        AppLog.info(.runtime, "Starting extension host runtime…")
 
         let fileManager = FileManager.default
         // <app>/Runtime holds java-home.aar (the VM's java.home, packed) and the host's JARs in app/.
@@ -195,10 +214,12 @@ nonisolated final class ExtensionRuntime: @unchecked Sendable {
         HostTls.install()
         yomu_install_image_services()
         let classPath = jars.joined(separator: ":")
+        AppLog.debug(.runtime, "Starting JVM with \(jars.count) host JARs, heap \(Self.maxHeapMB) MB")
         let data = await run {
             Self.take(yomu_jvm_start(classPath, dataDirectory.path, tmpDirectory.path, Self.maxHeapMB))
         }
         _ = try Self.decode(StartResult.self, from: data)
+        AppLog.info(.runtime, "Extension host booted in \(AppLog.elapsed(since: started))")
     }
 
     private nonisolated struct StartResult: Decodable {
@@ -233,7 +254,9 @@ nonisolated final class ExtensionRuntime: @unchecked Sendable {
             return try decoder.decode(Result.self, from: data)
         } catch {
             let preview = String(bytes: data.prefix(300), encoding: .utf8) ?? "(not UTF-8)"
-            throw RuntimeError.invalidResponse("\(Self.describe(error)) \(preview)")
+            let detail = "\(Self.describe(error)) \(preview)"
+            AppLog.warning(.runtime, "Could not decode the extension host's answer: \(detail)")
+            throw RuntimeError.invalidResponse(detail)
         }
     }
 

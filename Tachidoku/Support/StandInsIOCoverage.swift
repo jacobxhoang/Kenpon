@@ -151,7 +151,7 @@ extension VirtualMachine {
             return
         }
         if let stream = payload(at: handle, as: NativePrintStream.self) {
-            stream.text += String(decoding: data, as: UTF8.self)
+            stream.write(String(decoding: data, as: UTF8.self))
             return
         }
         if let writer = payload(at: handle, as: NativeTextWriter.self) {
@@ -1327,11 +1327,30 @@ extension VirtualMachine {
             "(Ljava/util/logging/Level;Ljava/lang/String;Ljava/lang/Throwable;)V",
             "(Ljava/util/logging/Level;Ljava/lang/String;[Ljava/lang/Object;)V",
         ] {
-            register("\(logger).log\(descriptor)") { _, _ in .void }
+            register("\(logger).log\(descriptor)") { vm, args in
+                let name = vm.payload(at: vm.handle(args, 0), as: NativeCoverageLogger.self)?.name ?? "Logger"
+                let levelName = vm.payload(at: vm.handle(args, 1), as: NativeEnum.self)?.name ?? "INFO"
+                let message = vm.text(args, 2)
+                AppLog.log(AppLog.level(javaName: levelName), .java, "[\(name)] \(message)")
+                return .void
+            }
         }
-        for name in ["severe", "warning", "info", "fine", "finer", "finest", "config"] {
-            register("\(logger).\(name)(Ljava/lang/String;)V") { _, _ in .void }
-            register("\(logger).\(name)(Ljava/util/function/Supplier;)V") { _, _ in .void }
+        let namedLevels: [(name: String, level: AppLogLevel)] = [
+            ("severe", .error), ("warning", .warning), ("info", .info),
+            ("fine", .debug), ("finer", .debug), ("finest", .debug), ("config", .notice),
+        ]
+        for entry in namedLevels {
+            register("\(logger).\(entry.name)(Ljava/lang/String;)V") { vm, args in
+                let name = vm.payload(at: vm.handle(args, 0), as: NativeCoverageLogger.self)?.name ?? "Logger"
+                let message = vm.text(args, 1)
+                AppLog.log(entry.level, .java, "[\(name)] \(message)")
+                return .void
+            }
+            register("\(logger).\(entry.name)(Ljava/util/function/Supplier;)V") { vm, args in
+                let name = vm.payload(at: vm.handle(args, 0), as: NativeCoverageLogger.self)?.name ?? "Logger"
+                AppLog.log(entry.level, .java, "[\(name)] <lazy message>")
+                return .void
+            }
         }
         register("\(logger).setLevel(Ljava/util/logging/Level;)V") { _, _ in .void }
         register("\(logger).getLevel()Ljava/util/logging/Level;") { vm, _ in

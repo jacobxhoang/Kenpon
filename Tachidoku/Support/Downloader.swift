@@ -81,6 +81,7 @@ extension Downloader: URLSessionDownloadDelegate {
         guard let handler = removeHandler(for: downloadTask.taskIdentifier) else { return }
 
         if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            AppLog.warning(.network, "Download \(downloadTask.originalRequest?.url?.absoluteString ?? "") answered HTTP \(http.statusCode)")
             DispatchQueue.main.async {
                 handler.completion(.failure(RepositoryError.badResponse(http.statusCode)))
             }
@@ -95,12 +96,14 @@ extension Downloader: URLSessionDownloadDelegate {
                 handler.completion(.success(data))
             }
         } catch {
+            AppLog.error(.network, "Downloaded file could not be read: \(error.localizedDescription)")
             DispatchQueue.main.async { handler.completion(.failure(error)) }
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error, let handler = removeHandler(for: task.taskIdentifier) else { return }
+        AppLog.error(.network, "Download \(task.originalRequest?.url?.absoluteString ?? "") failed: \(error.localizedDescription)")
         DispatchQueue.main.async { handler.completion(.failure(error)) }
     }
 }

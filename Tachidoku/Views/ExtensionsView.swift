@@ -12,6 +12,7 @@ import UniformTypeIdentifiers
 struct ExtensionsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.appTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var isImporting = false
     @State private var isImportingLocal = false
@@ -306,6 +307,8 @@ struct ExtensionsView: View {
             await store.installMissingInterpreterCopies()
         }
         .themedScreenBackground()
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: store.hostInstalled.map(\.packageName))
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: importedOnlyPackages.map(\.packageName))
         .navigationTitle("Extensions")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

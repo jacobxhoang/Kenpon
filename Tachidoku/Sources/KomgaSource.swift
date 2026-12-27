@@ -87,18 +87,34 @@ final class KomgaSource: MangaSource, @unchecked Sendable {
         var request = URLRequest(url: url)
         request.setValue(authorization, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let started = Date()
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            AppLog.error(.network, "Komga request \(url.path) failed: \(error.localizedDescription)")
+            throw error
+        }
         guard let http = response as? HTTPURLResponse else {
+            AppLog.warning(.network, "Komga request \(url.path) got no HTTP answer")
             throw ServerError(message: "The server answered nothing.")
         }
         guard (200..<300).contains(http.statusCode) else {
+            AppLog.warning(.network, "Komga request \(url.path) answered HTTP \(http.statusCode) in \(AppLog.elapsed(since: started))")
             throw ServerError(
                 message: http.statusCode == 401
                     ? "Komga refused the sign-in."
                     : "Komga answered HTTP \(http.statusCode)."
             )
         }
-        return try JSONSerialization.jsonObject(with: data)
+        AppLog.debug(.network, "Komga request \(url.path) answered HTTP \(http.statusCode) in \(AppLog.elapsed(since: started)) (\(data.count) bytes)")
+        do {
+            return try JSONSerialization.jsonObject(with: data)
+        } catch {
+            AppLog.warning(.network, "Komga's answer for \(url.path) could not be read: \(error.localizedDescription)")
+            throw error
+        }
     }
 
     // MARK: - MangaSource

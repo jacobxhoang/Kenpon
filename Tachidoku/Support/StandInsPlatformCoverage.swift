@@ -758,7 +758,21 @@ extension VirtualMachine {
         register("android.widget.EditText.selectAll()V") { _, _ in .void }
         register("android.view.View.setEnabled(Z)V") { _, _ in .void }
         register("android.view.View.getRootView()Landroid/view/View;") { vm, args in .object(vm.handle(args, 0)) }
-        register("android.util.Log.println(ILjava/lang/String;Ljava/lang/String;)I") { _, _ in .int(0) }
+        register("android.util.Log.println(ILjava/lang/String;Ljava/lang/String;)I") { vm, args in
+            let priority = vm.int(args, 0)
+            let level: AppLogLevel
+            switch priority {
+            case 2, 3: level = .debug
+            case 4: level = .info
+            case 5: level = .warning
+            case 6, 7: level = .error
+            default: level = .debug
+            }
+            let tag = vm.text(args, 1)
+            let message = vm.text(args, 2)
+            AppLog.log(level, .java, "[\(tag)] \(message)")
+            return .int(0)
+        }
         register("android.text.Html.escapeHtml(Ljava/lang/CharSequence;)Ljava/lang/String;") { vm, args in
             let text = vm.broadSequenceText(vm.handle(args, 0))
             let escaped = text

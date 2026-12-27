@@ -658,24 +658,31 @@ extension ReaderView {
         // A downloaded chapter is read from the container, with no network.
         if let downloaded = store.downloads.pages(for: chapter) {
             pages = downloaded
+            AppLog.debug(.reader, "Opened \(manga.title) — \(chapter.name) from downloads (\(downloaded.count) pages)")
         } else if let cached = store.cachedPages(for: chapter) {
             pages = cached
+            AppLog.debug(.reader, "Opened \(manga.title) — \(chapter.name) from the chapter cache (\(cached.count) pages)")
         } else if let source = store.source(id: manga.sourceID) {
+            let started = Date()
             do {
                 let list = try await source.pages(for: chapter, in: manga)
                 // Another chapter was opened while this one's pages were on their way.
                 guard generation == loadGeneration, pages.isEmpty else { return }
                 pages = list
                 store.storePages(list, for: chapter)
+                AppLog.info(.reader, "Loaded \(list.count) pages for \(manga.title) — \(chapter.name) in \(AppLog.elapsed(since: started))")
             } catch {
                 guard generation == loadGeneration else { return }
-                errorMessage = UserFacingError.message(
+                let message = UserFacingError.message(
                     for: error,
                     fallback: "Couldn't load this chapter. Check your connection and try again."
                 )
+                errorMessage = message
+                AppLog.error(.reader, "Could not load pages for \(manga.title) — \(chapter.name): \(error.localizedDescription) (\(message))")
             }
         } else {
             errorMessage = DownloadError.noSource.localizedDescription
+            AppLog.warning(.reader, "No source is available for \(manga.title) (\(manga.sourceID))")
         }
 
         guard generation == loadGeneration else { return }
@@ -684,6 +691,7 @@ extension ReaderView {
         // way to ask again, rather than showing nothing at all.
         if pages.isEmpty, errorMessage == nil {
             errorMessage = "This chapter has no pages to show."
+            AppLog.warning(.reader, "\(manga.title) — \(chapter.name) returned no pages")
         }
 
         if pendingOpenAtEnd, let last = pages.last {

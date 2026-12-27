@@ -22,6 +22,7 @@ struct ReaderPagedOptions: Equatable {
     var splitWidePages = false
     var rotateWidePages = false
     var doubleTapEnabled = true
+    var sidePadding: CGFloat = 0
 }
 
 /// The display options that shape a page in the long strip scroll.
@@ -119,8 +120,10 @@ struct PagedSpreadView: View {
                 if images.isEmpty {
                     ProgressView()
                         .tint(ink)
+                        .transition(.opacity)
                 } else {
                     pannable(size: geometry.size)
+                        .transition(.opacity)
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
@@ -212,7 +215,11 @@ struct PagedSpreadView: View {
             if let half { result = ReaderImageEdits.croppedHalf(result, half: half) }
             return result
         }
-        images = processed
+        if reduceMotion {
+            images = processed
+        } else {
+            withAnimation(.easeOut(duration: 0.2)) { images = processed }
+        }
         resetZoomForLayout(containerSize)
     }
 
@@ -240,8 +247,10 @@ struct PagedSpreadView: View {
 
     @ViewBuilder
     private func spread(in size: CGSize) -> some View {
+        let padding = min(max(options.sidePadding, 0), max(size.width / 2 - 1, 0))
+        let content = CGSize(width: max(size.width - padding * 2, 1), height: size.height)
         if pages.count == 2, images.count == 2 {
-            let half = CGSize(width: size.width / 2, height: size.height)
+            let half = CGSize(width: content.width / 2, height: content.height)
             HStack(spacing: 0) {
                 if reversed {
                     pageImage(images[1], in: half)
@@ -251,8 +260,10 @@ struct PagedSpreadView: View {
                     pageImage(images[1], in: half)
                 }
             }
+            .frame(width: size.width, height: size.height)
         } else if let image = images.first {
-            pageImage(image, in: size, rotated: shouldRotate(image, in: size))
+            pageImage(image, in: content, rotated: shouldRotate(image, in: content))
+                .frame(width: size.width, height: size.height)
         }
     }
 
@@ -469,6 +480,7 @@ struct WebtoonPageView: View {
     @State private var image: UIImage?
     /// The two halves of a wide page cut apart, worked out once when the page loads.
     @State private var splitHalves: [UIImage] = []
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         manga: Manga,
@@ -510,8 +522,10 @@ struct WebtoonPageView: View {
                     }
                     .scaleEffect(isZoomed ? 2 : 1)
                     .clipped()
+                    .transition(.opacity)
                 } else {
                     pageImage(image)
+                        .transition(.opacity)
                 }
             } else {
                 Rectangle()
@@ -521,6 +535,7 @@ struct WebtoonPageView: View {
                         ProgressView()
                             .tint(ink.opacity(0.6))
                     }
+                    .transition(.opacity)
             }
         }
         .contentShape(Rectangle())
@@ -555,14 +570,28 @@ struct WebtoonPageView: View {
                         return (result, halves)
                     }.value
                     guard !Task.isCancelled else { return }
-                    image = prepared.0
-                    splitHalves = prepared.1
+                    if reduceMotion {
+                        image = prepared.0
+                        splitHalves = prepared.1
+                    } else {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            image = prepared.0
+                            splitHalves = prepared.1
+                        }
+                    }
                     return
                 }
             }
             guard !Task.isCancelled else { return }
-            image = loaded
-            splitHalves = []
+            if reduceMotion {
+                image = loaded
+                splitHalves = []
+            } else {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    image = loaded
+                    splitHalves = []
+                }
+            }
         }
     }
 

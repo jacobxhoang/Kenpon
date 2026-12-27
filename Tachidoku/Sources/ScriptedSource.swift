@@ -143,6 +143,8 @@ final class ScriptedSource: MangaSource, Identifiable {
             let data = try JSONSerialization.data(withJSONObject: value)
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
+            let message = "The source returned data in an unexpected shape: \(error.localizedDescription)"
+            AppLog.error(.script, message)
             throw ScriptError(message: "The source returned data in an unexpected shape.")
         }
     }
@@ -170,6 +172,7 @@ final class ScriptLibrary {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 
         guard let runtime = scriptRuntime() else {
+            AppLog.error(.script, "The JavaScript engine could not start.")
             return ([], ["The JavaScript engine could not start."])
         }
 
@@ -184,31 +187,39 @@ final class ScriptLibrary {
                 let descriptor = try runtime.load(sourceCode: code)
                 sources.append(ScriptedSource(descriptor: descriptor, runtime: runtime, fileURL: file))
             } catch {
+                AppLog.error(.script, "Could not load script \(file.lastPathComponent): \(error.localizedDescription)")
                 errors.append("\(file.deletingPathExtension().lastPathComponent): \(error.localizedDescription)")
             }
         }
 
+        AppLog.info(.script, "Loaded \(sources.count) JavaScript sources (\(errors.count) errors)")
         return (sources, errors)
     }
 
     /// Copies a .js file into the container and loads it.
     func install(fileURL: URL) throws -> ScriptedSource {
-        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        guard let runtime = scriptRuntime() else {
-            throw ScriptError(message: "The JavaScript engine could not start.")
+        do {
+            try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            guard let runtime = scriptRuntime() else {
+                throw ScriptError(message: "The JavaScript engine could not start.")
+            }
+
+            let scoped = fileURL.startAccessingSecurityScopedResource()
+            defer { if scoped { fileURL.stopAccessingSecurityScopedResource() } }
+
+            let code = try String(contentsOf: fileURL, encoding: .utf8)
+            let descriptor = try runtime.load(sourceCode: code)
+
+            let name = descriptor.id.replacingOccurrences(of: "/", with: "-")
+            let target = root.appendingPathComponent("\(name).js")
+            try code.write(to: target, atomically: true, encoding: .utf8)
+
+            AppLog.info(.script, "Installed JavaScript source \(descriptor.name) (\(descriptor.id))")
+            return ScriptedSource(descriptor: descriptor, runtime: runtime, fileURL: target)
+        } catch {
+            AppLog.error(.script, "Could not install script \(fileURL.lastPathComponent): \(error.localizedDescription)")
+            throw error
         }
-
-        let scoped = fileURL.startAccessingSecurityScopedResource()
-        defer { if scoped { fileURL.stopAccessingSecurityScopedResource() } }
-
-        let code = try String(contentsOf: fileURL, encoding: .utf8)
-        let descriptor = try runtime.load(sourceCode: code)
-
-        let name = descriptor.id.replacingOccurrences(of: "/", with: "-")
-        let target = root.appendingPathComponent("\(name).js")
-        try code.write(to: target, atomically: true, encoding: .utf8)
-
-        return ScriptedSource(descriptor: descriptor, runtime: runtime, fileURL: target)
     }
 
     /// The one JavaScript context the app's runtimes share, built on first use.
@@ -225,5 +236,6 @@ final class ScriptLibrary {
     func remove(_ source: ScriptedSource) {
         guard let fileURL = source.fileURL else { return }
         try? FileManager.default.removeItem(at: fileURL)
+        AppLog.info(.script, "Removed JavaScript source \(source.name) (\(source.scriptID))")
     }
 }

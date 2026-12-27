@@ -78,18 +78,23 @@ struct RootView: View {
             case .active:
                 // The app cannot run in the background, so a scheduled backup is written
                 // when it comes back to the front.
+                AppLog.info(.app, "App became active")
                 Task { await store.runScheduledBackupIfNeeded() }
                 checkLock(store.selectedTab)
             case .background:
                 // A locked tab asks again after the app has been put away.
+                AppLog.info(.app, "App moved to the background")
                 unlockedTabs.removeAll()
                 if needsLock(store.selectedTab) {
                     lockedTab = store.selectedTab
                 }
                 store.flush()
+                AppLog.flush()
             default:
                 // A change made just before the app is put away is written out too.
+                AppLog.debug(.app, "Scene phase: \(phase)")
                 store.flush()
+                AppLog.flush()
             }
         }
         .task {
@@ -141,14 +146,12 @@ struct RootView: View {
         }
     }
 
-    @ViewBuilder
+    /// The tab bar item's label. The title is emptied when labels are hidden instead of
+    /// swapping in a bare image: the tab bar reads the icon and title from a Label, and
+    /// changing the label to another view left the bar unchanged and crashed.
     private func tabLabel(for tab: AppTab) -> some View {
-        if store.settings.showsTabLabels {
-            Label(tab.title, systemImage: tab.systemImage)
-        } else {
-            Image(systemName: tab.systemImage)
-                .accessibilityLabel(tab.title)
-        }
+        Label(store.settings.showsTabLabels ? tab.title : "", systemImage: tab.systemImage)
+            .accessibilityLabel(tab.title)
     }
 
     /// New chapters found by the update check show on the Updates tab, or on Library while

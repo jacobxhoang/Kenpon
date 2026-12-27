@@ -111,18 +111,23 @@ final class DownloadStore {
         let metadataURL = self.metadataURL
         let root = self.root
         let saved = await Task.detached(priority: .utility) {
-            guard let data = try? Data(contentsOf: metadataURL),
-                  let saved = try? JSONDecoder().decode([Entry].self, from: data)
-            else { return [Entry]() }
-
-            return saved.filter {
-                FileManager.default.fileExists(atPath: Self.folderURL(for: $0.key, root: root).path)
+            guard FileManager.default.fileExists(atPath: metadataURL.path) else { return [Entry]() }
+            do {
+                let data = try Data(contentsOf: metadataURL)
+                let saved = try JSONDecoder().decode([Entry].self, from: data)
+                return saved.filter {
+                    FileManager.default.fileExists(atPath: Self.folderURL(for: $0.key, root: root).path)
+                }
+            } catch {
+                AppLog.warning(.downloads, "Could not read downloaded chapters: \(error.localizedDescription)")
+                return [Entry]()
             }
         }.value
 
         let known = Set(entries.map(\.key))
         entries = saved.filter { !known.contains($0.key) } + entries
         refreshLookups()
+        AppLog.debug(.downloads, "Loaded \(saved.count) downloaded chapters")
     }
 
     private func refreshLookups() {
@@ -194,6 +199,7 @@ final class DownloadStore {
         failedJobs[key] = nil
         pending.removeAll { $0.key == key }
         pendingStates[key] = nil
+        AppLog.debug(.downloads, "Retrying download of \(job.manga.title) — \(job.chapter.name)")
         enqueue(job.chapter, manga: job.manga)
     }
 
@@ -242,6 +248,7 @@ final class DownloadStore {
         )
         pendingStates[key] = .queued
         jobs.append(Job(chapter: chapter, manga: manga))
+        AppLog.debug(.downloads, "Queued \(manga.title) — \(chapter.name)")
         start()
     }
 
@@ -319,14 +326,17 @@ final class DownloadStore {
                 pending.removeAll { $0.key == key }
                 pendingStates[key] = nil
                 save()
+                AppLog.info(.downloads, "Downloaded \(job.manga.title) — \(job.chapter.name): \(entry.pageCount) pages, \(entry.byteCount) bytes")
             } else {
                 // The chapter was removed while it was downloading.
                 try? FileManager.default.removeItem(at: folderURL(for: key))
+                AppLog.debug(.downloads, "Removed \(job.manga.title) — \(job.chapter.name) while it downloaded")
             }
         } catch {
             // Kept so the row can be asked for again: the queue no longer holds the chapter.
             failedJobs[key] = job
             setState(.failed(error.localizedDescription), for: key)
+            AppLog.error(.downloads, "Download failed for \(job.manga.title) — \(job.chapter.name): \(error.localizedDescription)")
         }
     }
 
@@ -501,8 +511,15 @@ final class DownloadStore {
         let snapshot = entries
         let url = metadataURL
         saveQueue.async {
-            guard let data = try? JSONEncoder().encode(snapshot) else { return }
-            try? data.write(to: url, options: .atomic)
+            guard let data = try? JSONEncoder().encode(snapshot) else {
+                AppLog.error(.downloads, "Could not encode the downloaded chapter list")
+                return
+            }
+            do {
+                try data.write(to: url, options: .atomic)
+            } catch {
+                AppLog.error(.downloads, "Could not save the downloaded chapter list: \(error.localizedDescription)")
+            }
         }
     }
 }

@@ -87,6 +87,8 @@ nonisolated struct YomuEntriesPage: Codable, Sendable {
                 entries.append(entry)
             } else if (try? list.decode(Skipped.self)) == nil {
                 break
+            } else {
+                AppLog.warning(.runtime, "Skipped a listing entry that could not be decoded")
             }
         }
         self.entries = entries
@@ -151,6 +153,8 @@ nonisolated struct YomuList<Item: Decodable>: Decodable {
                 items.append(item)
             } else if (try? list.decode(Skipped.self)) == nil {
                 break
+            } else {
+                AppLog.warning(.runtime, "Skipped a list item that could not be decoded")
             }
         }
         self.items = items
@@ -176,12 +180,20 @@ nonisolated func yomuSourceCall<Result: Decodable>(
     } catch let ExtensionRuntime.RuntimeError.host(message, type)
         where ExtensionFailure(message: message, type: type).isTransient {
         let busy = ExtensionFailure(message: message, type: type) == .http(429)
+        AppLog.warning(.runtime, "Host call \(method) failed transiently: \(message); retrying")
         try await Task.sleep(for: .seconds(busy ? 3 : 1.5))
-        return try await ExtensionRuntime.shared.call(method, params, priority: priority)
+        let result: Result = try await ExtensionRuntime.shared.call(method, params, priority: priority)
+        AppLog.info(.runtime, "Host call \(method) answered after retry")
+        return result
     } catch let ExtensionRuntime.RuntimeError.cloudflare(url, message) {
+        AppLog.warning(.cloudflare, "Cloudflare challenge on \(url.host ?? url.absoluteString): \(message)")
         var passed = await CloudflareSolver.shared.solve(url)
         if !passed { passed = await CloudflarePrompt.shared.ask(url) }
-        guard passed else { throw ExtensionRuntime.RuntimeError.cloudflare(url: url, message: message) }
+        guard passed else {
+            AppLog.error(.cloudflare, "Cloudflare challenge was not passed for \(url.host ?? url.absoluteString)")
+            throw ExtensionRuntime.RuntimeError.cloudflare(url: url, message: message)
+        }
+        AppLog.info(.cloudflare, "Cloudflare challenge passed for \(url.host ?? url.absoluteString)")
         return try await ExtensionRuntime.shared.call(method, params, priority: priority)
     }
 }

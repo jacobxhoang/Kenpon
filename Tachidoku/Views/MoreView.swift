@@ -15,8 +15,6 @@ struct MoreView: View {
             Form {
                 Section {
                     Toggle("Incognito Mode", isOn: $store.settings.incognito)
-                } footer: {
-                    Text("Reading in incognito writes nothing to History, progress, read marks, Statistics or tracker updates until turned off.")
                 }
                 .themedListRow()
 

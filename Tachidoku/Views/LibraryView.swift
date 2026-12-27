@@ -8,6 +8,8 @@ import SwiftUI
 struct LibraryView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var coverNamespace
 
     @State private var query = ""
     @State private var section: LibrarySection = .shelf
@@ -208,6 +210,10 @@ struct LibraryView: View {
                     updates
                 }
             }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: entries.map(\.id))
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: store.settings.libraryDisplay)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isSelecting)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: selection)
             .themedScreenBackground()
             .sheet(isPresented: $showsBrowse) {
                 BrowseView(showsCloseButton: true)
@@ -307,7 +313,7 @@ struct LibraryView: View {
                 }
             }
             .navigationDestination(for: Manga.self) { manga in
-                MangaDetailView(manga: manga)
+                MangaDetailView(manga: manga, transitionNamespace: coverNamespace)
             }
             .task { resort() }
             .onAppear {
@@ -512,7 +518,7 @@ struct LibraryView: View {
             }
         } else {
             NavigationLink(value: entry.manga) {
-                LibraryCell(entry: entry)
+                LibraryCell(entry: entry, transitionNamespace: coverNamespace)
             }
             .buttonStyle(PressedButtonStyle())
             .contextMenu {
@@ -547,7 +553,7 @@ struct LibraryView: View {
             }
         } else {
             NavigationLink(value: entry.manga) {
-                LibraryListCell(entry: entry)
+                LibraryListCell(entry: entry, transitionNamespace: coverNamespace)
             }
             .buttonStyle(PressedButtonStyle())
             .contextMenu {
@@ -651,11 +657,23 @@ struct LibraryView: View {
     @ViewBuilder
     private var updates: some View {
         if store.isCheckingUpdates && store.newChapterCount == 0 {
-            VStack(spacing: Space.snug) {
-                ProgressView()
-                Text("Checking \(store.updateProgress) of \(store.updateTotal)")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+            VStack(spacing: 0) {
+                HStack(spacing: Space.snug) {
+                    ProgressView()
+                    Text("Checking \(store.updateProgress) of \(store.updateTotal)")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .contentTransition(.numericText(value: Double(store.updateProgress)))
+                }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: store.updateProgress)
+                .padding(.top, Space.snug)
+
+                ScrollView {
+                    ChapterPlaceholders(count: 6)
+                        .padding(.horizontal, Space.edge)
+                        .padding(.top, 8)
+                }
+                .transition(.opacity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if allUpdatedEntries.isEmpty {
@@ -831,13 +849,18 @@ private struct LibraryCell: View {
     let entry: LibraryEntry
     var isSelected: Bool = false
     var isSelecting: Bool = false
+    var transitionNamespace: Namespace.ID? = nil
 
     @Environment(AppStore.self) private var store
     @Environment(\.appTheme) private var theme
     @State private var cachedChapters: [Chapter] = []
 
     var body: some View {
-        SourceCoverCell(manga: entry.manga, source: store.source(id: entry.manga.sourceID))
+        SourceCoverCell(
+            manga: entry.manga,
+            source: store.source(id: entry.manga.sourceID),
+            transitionNamespace: transitionNamespace
+        )
             .overlay {
                 if isSelecting {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -917,6 +940,7 @@ private struct LibraryListCell: View {
     let entry: LibraryEntry
     var isSelected: Bool = false
     var isSelecting: Bool = false
+    var transitionNamespace: Namespace.ID? = nil
 
     @Environment(AppStore.self) private var store
     @Environment(\.appTheme) private var theme
@@ -938,6 +962,7 @@ private struct LibraryListCell: View {
 
             MangaCover(manga: manga, source: store.source(id: manga.sourceID), cornerRadius: 5)
                 .frame(width: 66)
+                .modifier(CoverZoomSource(id: manga.id, namespace: transitionNamespace))
                 .opacity(isSelecting && !isSelected ? 0.5 : 1)
                 .overlay(alignment: .topTrailing) {
                     if entry.pinned == true, !isSelecting {

@@ -42,6 +42,7 @@ struct BrowseView: View {
 
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Namespace private var coverNamespace
 
     @State private var isImportingScript = false
     @State private var importError: String?
@@ -282,18 +283,19 @@ struct BrowseView: View {
                 Text(importError ?? "")
             }
             .navigationDestination(for: SourceRoute.self) { route in
-                SourceBrowserView(sourceID: route.id)
+                SourceBrowserView(sourceID: route.id, transitionNamespace: coverNamespace)
             }
             .navigationDestination(for: SubSourceRoute.self) { route in
                 SubSourceBrowserView(
                     sourceID: route.sourceID,
                     subSourceID: route.subSourceID,
                     title: route.name,
-                    supportsLatest: route.supportsLatest
+                    supportsLatest: route.supportsLatest,
+                    transitionNamespace: coverNamespace
                 )
             }
             .navigationDestination(for: Manga.self) { manga in
-                MangaDetailView(manga: manga)
+                MangaDetailView(manga: manga, transitionNamespace: coverNamespace)
             }
         }
     }
@@ -423,9 +425,11 @@ private struct SourceIcon: View {
 
 struct SourceBrowserView: View {
     let sourceID: String
+    var transitionNamespace: Namespace.ID? = nil
 
     @Environment(AppStore.self) private var store
     @Environment(\.appTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var mangas: [Manga] = []
     @State private var subSources: [SubSource] = []
@@ -494,11 +498,13 @@ struct SourceBrowserView: View {
             }
         }
         .themedScreenBackground()
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: mangas.map(\.id))
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: isLoading)
         .navigationTitle(source?.name ?? "Source")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: subSources.isEmpty ? "Search source" : "Search extensions")
         .navigationDestination(for: Manga.self) { manga in
-            MangaDetailView(manga: manga)
+            MangaDetailView(manga: manga, transitionNamespace: transitionNamespace)
         }
         .toolbar {
             if filters.hasEditableFilters {
@@ -636,7 +642,11 @@ struct SourceBrowserView: View {
             MangaGrid(columns: Grid.sourceColumns, rowSpacing: Space.tight) {
                 ForEach(mangas) { manga in
                     NavigationLink(value: manga) {
-                        SourceCoverCell(manga: manga, source: source)
+                        SourceCoverCell(
+                            manga: manga,
+                            source: source,
+                            transitionNamespace: transitionNamespace
+                        )
                     }
                     .buttonStyle(PressedButtonStyle())
                     .onAppear { requestMoreIfNeeded(after: manga) }

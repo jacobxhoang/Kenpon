@@ -26,7 +26,11 @@ final class WebChallengePrompt {
     func ask(address: URL, userAgent: String) async -> WebChallengeResult? {
         guard UIApplication.shared.applicationState == .active, let host = address.host,
               let top = Self.topController() else { return nil }
-        if let closed = declined[host], Date().timeIntervalSince(closed) < Self.askAgainAfter { return nil }
+        if let closed = declined[host], Date().timeIntervalSince(closed) < Self.askAgainAfter {
+            AppLog.debug(.web, "Skipping the browser prompt for \(host): it was closed less than \(Int(Self.askAgainAfter)) s ago")
+            return nil
+        }
+        AppLog.info(.web, "Showing the browser prompt for \(host)")
 
         let browser = WebChallengeBrowser()
         let result = await withCheckedContinuation { (continuation: CheckedContinuation<WebChallengeResult?, Never>) in
@@ -52,6 +56,11 @@ final class WebChallengePrompt {
             top.present(controller, animated: true)
         }
         declined[host] = result == nil ? Date() : nil
+        if let result {
+            AppLog.info(.web, "Browser prompt for \(host) finished: “\(result.title)”, \(result.html.count) characters")
+        } else {
+            AppLog.info(.web, "Browser prompt for \(host) was closed without an answer")
+        }
         return result
     }
 

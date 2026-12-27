@@ -27,7 +27,11 @@ final class WebChallenge {
         // The work runs on the main actor while this thread waits, so waiting on the main
         // thread would deadlock.
         guard !Thread.isMainThread else { return nil }
-        guard let address = URL(string: url) else { return nil }
+        guard let address = URL(string: url) else {
+            AppLog.error(.web, "Browser challenge got a bad address: \(url)")
+            return nil
+        }
+        AppLog.info(.web, "Opening \(address.host ?? url) in the browser challenge view")
         let box = OutcomeBox()
         let done = DispatchSemaphore(value: 0)
         Task { @MainActor in
@@ -51,6 +55,11 @@ final class WebChallenge {
             done.signal()
         }
         done.wait()
+        if let result = box.result {
+            AppLog.info(.web, "Browser challenge view answered for \(address.host ?? url): “\(result.title)”, \(result.html.count) characters")
+        } else {
+            AppLog.warning(.web, "Browser challenge view got no answer for \(address.host ?? url)")
+        }
         return box.result
     }
 
@@ -65,7 +74,11 @@ final class WebChallenge {
         body: Data?
     ) -> WebChallengeFetched? {
         guard !Thread.isMainThread else { return nil }
-        guard let address = URL(string: url) else { return nil }
+        guard let address = URL(string: url) else {
+            AppLog.error(.web, "Browser fetch got a bad address: \(url)")
+            return nil
+        }
+        AppLog.debug(.web, "Browser fetch \(method) \(url)")
         let request = WebChallengeFetchRequest(
             url: url,
             method: method,
@@ -94,6 +107,11 @@ final class WebChallenge {
             done.signal()
         }
         done.wait()
+        if let result = box.result {
+            AppLog.info(.web, "Browser fetch \(method) \(url) answered HTTP \(result.code), \(result.body.count) bytes")
+        } else {
+            AppLog.warning(.web, "Browser fetch \(method) \(url) got no answer")
+        }
         return box.result
     }
 }

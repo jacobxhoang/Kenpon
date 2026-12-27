@@ -95,6 +95,7 @@ nonisolated enum SourceSearch {
 struct SearchResultRow: View {
     let manga: Manga
     let sourceName: String
+    var transitionNamespace: Namespace.ID? = nil
 
     @Environment(AppStore.self) private var store
 
@@ -102,6 +103,7 @@ struct SearchResultRow: View {
         HStack(spacing: Space.snug) {
             MangaCover(manga: manga, source: store.source(id: manga.sourceID))
                 .frame(width: 42)
+                .modifier(CoverZoomSource(id: manga.id, namespace: transitionNamespace))
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(manga.title)
@@ -125,6 +127,8 @@ struct SearchResultRow: View {
 
 struct GlobalSearchView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var coverNamespace
 
     @State private var query = ""
     @State private var targets: [SearchTarget] = []
@@ -171,7 +175,7 @@ struct GlobalSearchView: View {
             startSearch()
         }
         .navigationDestination(for: Manga.self) { manga in
-            MangaDetailView(manga: manga)
+            MangaDetailView(manga: manga, transitionNamespace: coverNamespace)
         }
         .onChange(of: query) { _, newValue in
             if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -228,6 +232,7 @@ struct GlobalSearchView: View {
             .themedListRow()
         }
         .listStyle(.insetGrouped)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: store.recentSearches)
     }
 
     private var results: some View {
@@ -239,9 +244,18 @@ struct GlobalSearchView: View {
                         Text("Searched \(finished) of \(targets.count) sources")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
+                            .contentTransition(.numericText(value: Double(finished)))
                     }
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: finished)
                 }
                 .themedListRow()
+
+                if groups.isEmpty {
+                    Section {
+                        SearchResultPlaceholders()
+                    }
+                    .themedListRow()
+                }
             }
 
             ForEach(groups) { group in
@@ -253,7 +267,11 @@ struct GlobalSearchView: View {
                     } else {
                         ForEach(group.mangas) { manga in
                             NavigationLink(value: manga) {
-                                SearchResultRow(manga: manga, sourceName: group.target.name)
+                                SearchResultRow(
+                                    manga: manga,
+                                    sourceName: group.target.name,
+                                    transitionNamespace: coverNamespace
+                                )
                             }
                             .onAppear {
                                 guard group.hasNextPage, !loadingMore.contains(group.id),
@@ -292,6 +310,10 @@ struct GlobalSearchView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .animation(
+            reduceMotion ? nil : .easeInOut(duration: 0.25),
+            value: groups.map { "\($0.id):\($0.mangas.count)" }
+        )
     }
 
     private func loadMore(_ outcome: SearchOutcome) {
@@ -430,6 +452,8 @@ struct TagSearchView: View {
     let tag: String
 
     @Environment(AppStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var coverNamespace
 
     @State private var query: String
     @State private var mangas: [Manga] = []
@@ -469,8 +493,14 @@ struct TagSearchView: View {
                 }
             } else if mangas.isEmpty {
                 if isLoading {
-                    ProgressView()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    List {
+                        Section {
+                            SearchResultPlaceholders(count: 6)
+                        }
+                        .themedListRow()
+                    }
+                    .listStyle(.insetGrouped)
+                    .transition(.opacity)
                 } else {
                     ContentUnavailableView {
                         Label("Nothing found", systemImage: "magnifyingglass")
@@ -488,7 +518,11 @@ struct TagSearchView: View {
                     Section {
                         ForEach(mangas) { manga in
                             NavigationLink(value: manga) {
-                                SearchResultRow(manga: manga, sourceName: source?.name ?? "")
+                                SearchResultRow(
+                                    manga: manga,
+                                    sourceName: source?.name ?? "",
+                                    transitionNamespace: coverNamespace
+                                )
                             }
                             .onAppear { requestMoreIfNeeded(after: manga) }
                         }
@@ -523,14 +557,17 @@ struct TagSearchView: View {
                     .themedListRow()
                 }
                 .listStyle(.insetGrouped)
+                .transition(.opacity)
             }
         }
         .themedScreenBackground()
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: mangas.map(\.id))
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: isLoading)
         .navigationTitle(tag)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "Search in \(source?.name ?? "source")")
         .navigationDestination(for: Manga.self) { manga in
-            MangaDetailView(manga: manga)
+            MangaDetailView(manga: manga, transitionNamespace: coverNamespace)
         }
         .task(id: query) {
             // Typing shouldn't ask the source on every keystroke: wait for a pause first.

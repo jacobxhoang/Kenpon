@@ -23,12 +23,21 @@ final class CloudflareSolver {
     func solve(_ url: URL) async -> Bool {
         guard let host = url.host(), UIApplication.shared.applicationState == .active else { return false }
         if let task = running[host] { return await task.value }
-        if let failed = failures[host], Date().timeIntervalSince(failed) < Self.retryAfter { return false }
+        if let failed = failures[host], Date().timeIntervalSince(failed) < Self.retryAfter {
+            AppLog.debug(.cloudflare, "Skipping the browser check for \(host): another check failed less than \(Int(Self.retryAfter)) s ago")
+            return false
+        }
+        AppLog.info(.cloudflare, "Trying the hidden browser check for \(host)")
         let task = Task { await run(url, host: host) }
         running[host] = task
         let passed = await task.value
         running[host] = nil
         failures[host] = passed ? nil : Date()
+        if passed {
+            AppLog.info(.cloudflare, "Hidden browser check passed for \(host)")
+        } else {
+            AppLog.warning(.cloudflare, "Hidden browser check did not pass for \(host)")
+        }
         return passed
     }
 
@@ -63,9 +72,11 @@ final class CloudflareSolver {
                 try await store.passCookiesToHost(cookies, for: url)
                 return true
             } catch {
+                AppLog.error(.cloudflare, "Clearance cookies for \(host) could not be passed on: \(error.localizedDescription)")
                 return false
             }
         }
+        AppLog.warning(.cloudflare, "Hidden browser check timed out for \(host) after \(Int(Self.timeout)) s")
         return false
     }
 

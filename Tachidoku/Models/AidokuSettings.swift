@@ -110,7 +110,7 @@ enum ReaderOrientationOption: String, Codable, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .device: return "Free"
+        case .device: return "Follow Device"
         case .portrait: return "Portrait"
         case .landscape: return "Landscape"
         }
@@ -735,8 +735,8 @@ struct AidokuSettings: Codable, Hashable {
     }
 
     var webtoonSidePadding: Double {
-        get { min(max(webtoonSidePaddingValue ?? 0, 0), 25) }
-        set { webtoonSidePaddingValue = min(max(newValue, 0), 25) }
+        get { min(max(webtoonSidePaddingValue ?? 0, 0), 50) }
+        set { webtoonSidePaddingValue = min(max(newValue, 0), 50) }
     }
 
     var hideMenuOnScrollSensitivity: ReaderHideThresholdOption {

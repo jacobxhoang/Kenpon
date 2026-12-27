@@ -14,8 +14,10 @@ struct SubSourceBrowserView: View {
     let subSourceID: String
     let title: String
     var supportsLatest = false
+    var transitionNamespace: Namespace.ID? = nil
 
     @Environment(AppStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var mangas: [Manga] = []
     @State private var query = ""
@@ -50,6 +52,8 @@ struct SubSourceBrowserView: View {
             }
         }
         .themedScreenBackground()
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: mangas.map(\.id))
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: isLoading)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "Search \(title)")
@@ -108,7 +112,11 @@ struct SubSourceBrowserView: View {
             MangaGrid(columns: Grid.sourceColumns, rowSpacing: Space.tight) {
                 ForEach(mangas) { manga in
                     NavigationLink(value: manga) {
-                        SourceCoverCell(manga: manga, source: source)
+                        SourceCoverCell(
+                            manga: manga,
+                            source: source,
+                            transitionNamespace: transitionNamespace
+                        )
                     }
                     .buttonStyle(PressedButtonStyle())
                     .onAppear { requestMoreIfNeeded(after: manga) }

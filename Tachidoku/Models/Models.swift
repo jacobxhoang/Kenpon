@@ -56,7 +56,7 @@ struct Manga: Codable, Hashable, Identifiable {
             .filter { !$0.isEmpty }
         guard let first = names.first else { return "Unknown author" }
         guard names.count > 1, names[1] != first else { return first }
-        return "\(first) · \(names[1])"
+        return "\(first), \(names[1])"
     }
 
     /// The status under a grid cell, when the source said one: a listing from many
@@ -796,12 +796,22 @@ enum AppTab: String, Codable, CaseIterable, Identifiable, Hashable {
     /// overflow "More" tab, which would collide with the app's Settings tab.
     static let maxTabs = 5
 
-    /// The tabs in the order given, without repeats, capped at the bar's limit, at least one.
+    /// The tabs in the order given, without repeats, capped at the bar's limit, always
+    /// keeping Settings so it can never be removed from the bar.
     static func normalized(_ tabs: [AppTab]) -> [AppTab] {
         var seen = Set<AppTab>()
-        let unique = tabs.filter { seen.insert($0).inserted }
-        let limited = Array(unique.prefix(maxTabs))
-        return limited.isEmpty ? defaultTabs : limited
+        var unique = tabs.filter { seen.insert($0).inserted }
+        guard !unique.isEmpty else { return defaultTabs }
+        if let index = unique.firstIndex(of: .more) {
+            if index >= maxTabs {
+                unique.remove(at: index)
+                unique.insert(.more, at: maxTabs - 1)
+            }
+        } else {
+            if unique.count >= maxTabs { unique.removeLast() }
+            unique.append(.more)
+        }
+        return Array(unique.prefix(maxTabs))
     }
 }
 

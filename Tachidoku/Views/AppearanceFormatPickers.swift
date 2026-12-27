@@ -12,6 +12,7 @@ struct AppearanceDateFormatsView: View {
 
     var body: some View {
         List {
+            Group {
             Section {
                 ForEach(DisplayDateFormat.allCases) { option in
                     row(
@@ -24,6 +25,8 @@ struct AppearanceDateFormatsView: View {
             } footer: {
                 Text("How dates appear in chapter lists, history and backups.")
             }
+            }
+            .themedListRow()
         }
         .themedScreenBackground()
         .navigationTitle("Date format")
@@ -55,6 +58,7 @@ struct AppearanceTimeFormatsView: View {
 
     var body: some View {
         List {
+            Group {
             Section {
                 ForEach(DisplayTimeFormat.allCases) { option in
                     row(
@@ -67,6 +71,8 @@ struct AppearanceTimeFormatsView: View {
             } footer: {
                 Text("How times appear in history and backup timestamps.")
             }
+            }
+            .themedListRow()
         }
         .themedScreenBackground()
         .navigationTitle("Time format")

@@ -15,6 +15,7 @@ struct DownloadsView: View {
 
     @Environment(AppStore.self) private var store
     @Environment(\.appTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var showsRemoveAllDialog = false
     @State private var showsRemoveReadDialog = false
@@ -59,6 +60,10 @@ struct DownloadsView: View {
             }
         }
         .themedScreenBackground()
+        .animation(
+            reduceMotion ? nil : .easeInOut(duration: 0.25),
+            value: pending.map(\.key) + downloaded.map(\.key)
+        )
         .navigationTitle("Downloads")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

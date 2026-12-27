@@ -12,6 +12,7 @@ struct HistoryView: View {
     var showsLargeTitle = false
 
     @Environment(AppStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var query = ""
     @State private var reading: HistoryReading?
@@ -30,6 +31,7 @@ struct HistoryView: View {
             }
         }
         .themedScreenBackground()
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: store.history.map(\.id))
         .navigationTitle("History")
         .navigationBarTitleDisplayMode(showsLargeTitle ? .large : .inline)
         .searchable(text: $query, prompt: "Search history")

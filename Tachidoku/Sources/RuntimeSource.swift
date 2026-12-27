@@ -1064,9 +1064,11 @@ final class RuntimeSource: MangaSource {
         let key = url.path + "#" + className + "#\(index)"
 
         var attempt = 0
+        let started = Date()
+        AppLog.debug(.runtime, "Interpreter call on \(self.name) started (\(className))")
         while true {
             do {
-                return try await Self.runOnWorkerThread {
+                let result = try await Self.runOnWorkerThread {
                     let loaded = try Self.loadedPackage(at: url)
                     let session = try Self.acquire(
                         key: key,
@@ -1081,15 +1083,19 @@ final class RuntimeSource: MangaSource {
                     session.vm.startCall()
                     return try body(session.vm, session.source)
                 }
+                AppLog.debug(.runtime, "Interpreter call on \(self.name) finished in \(AppLog.elapsed(since: started))")
+                return result
             } catch {
                 attempt += 1
                 let failure = ExtensionFailure(message: error.localizedDescription, type: nil)
                 // A busy site or a brief outage is asked once more, as the host path does.
                 if attempt == 1, failure.isTransient {
                     let busy = failure == .http(429)
+                    AppLog.warning(.runtime, "Interpreter call on \(self.name) failed transiently (\(error.localizedDescription)); retrying")
                     try? await Task.sleep(for: .seconds(busy ? 3 : 1.5))
                     continue
                 }
+                AppLog.error(.runtime, "Interpreter call on \(self.name) (\(className)) failed after \(AppLog.elapsed(since: started)): \(error.localizedDescription)")
                 throw error
             }
         }
@@ -1120,17 +1126,21 @@ final class RuntimeSource: MangaSource {
         let index = sourceIndex
         let key = url.path + "#" + className + "#\(index)"
         Task.detached(priority: .utility) {
-            guard let loaded = try? Self.loadedPackage(at: url) else { return }
-            if let session = try? Self.acquire(
-                key: key,
-                url: url,
-                className: className,
-                sourceIndex: index,
-                package: loaded.package,
-                size: loaded.size,
-                modified: loaded.modified
-            ) {
-                session.lock.unlock()
+            do {
+                let loaded = try Self.loadedPackage(at: url)
+                if let session = try? Self.acquire(
+                    key: key,
+                    url: url,
+                    className: className,
+                    sourceIndex: index,
+                    package: loaded.package,
+                    size: loaded.size,
+                    modified: loaded.modified
+                ) {
+                    session.lock.unlock()
+                }
+            } catch {
+                AppLog.warning(.runtime, "Could not warm up \(self.name): \(error.localizedDescription)")
             }
         }
     }
@@ -1138,7 +1148,10 @@ final class RuntimeSource: MangaSource {
     /// Asks a package's manifest classes which sources they build, so a factory that hands out
     /// several sources (Jellyfin's extra libraries, a multi-language package) lists them all.
     static func discoverSources(item: InstalledExtension, packageURL: URL) -> [RuntimeSourceDescriptor] {
-        guard let loaded = try? loadedPackage(at: packageURL) else { return [] }
+        guard let loaded = try? loadedPackage(at: packageURL) else {
+            AppLog.warning(.runtime, "Could not read extension package \(item.packageName) to list its sources")
+            return []
+        }
         var found: [RuntimeSourceDescriptor] = []
         for className in item.sourceClasses where !className.isEmpty {
             let vm = makeMachine(url: packageURL, package: loaded.package)

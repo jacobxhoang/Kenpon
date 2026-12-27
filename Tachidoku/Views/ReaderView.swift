@@ -40,6 +40,7 @@ struct ReaderView: View {
     @Environment(\.scenePhase) var scenePhase
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.colorScheme) var colorScheme
+    @Environment(\.appTheme) var theme
 
     @State var pages: [PageRef] = []
     @State var currentPageID: String?
@@ -119,6 +120,8 @@ struct ReaderView: View {
     @State var viewSize: CGSize = .zero
     /// The title's chapter list, opened to move to another chapter without leaving the page.
     @State var showsChapters = false
+    /// The quick settings sheet behind the gear in the bottom bar.
+    @State var showsSettings = false
     /// Whether the brightness slider is open beneath the reader's top bar.
     @State var showsBrightness = false
 
@@ -333,6 +336,7 @@ struct ReaderView: View {
         }
         .statusBarHidden(store.settings.aidoku.isReaderFullscreen || !showChrome)
         .persistentSystemOverlays(store.settings.aidoku.isReaderFullscreen ? .hidden : .automatic)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: store.settings.readerBackground)
         .background(
             GeometryReader { geometry in
                 Color.clear
@@ -381,11 +385,10 @@ struct ReaderView: View {
             // Reading should not let the screen go dark mid-page.
             UIApplication.shared.isIdleTimerDisabled = store.settings.keepScreenOn
             readingSince = Date()
-            switch store.settings.aidoku.readerOrientation {
-            case .portrait: TachidokuAppDelegate.orientationLock = .portrait
-            case .landscape: TachidokuAppDelegate.orientationLock = .landscape
-            case .device: TachidokuAppDelegate.orientationLock = .all
-            }
+            applyReaderOrientation(store.settings.aidoku.readerOrientation)
+        }
+        .onChange(of: store.settings.aidoku.readerOrientation) { _, option in
+            applyReaderOrientation(option)
         }
         .onChange(of: currentPageID) { _, _ in
             handlePageChange()
@@ -461,6 +464,18 @@ struct ReaderView: View {
                 open(next, finished: false)
             }
         }
+        .sheet(isPresented: $showsSettings) {
+            ReaderSettingsSheet(
+                mode: modeSelection,
+                tapZone: activeTapZoneBinding,
+                cropBorders: cropBordersBinding,
+                autoScroll: autoScrollBinding
+            )
+            .presentationDetents([.medium])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(32)
+            .presentationBackground(theme.background)
+        }
     }
 
     /// Live Text on the pages: press and hold to select text right on the page.
@@ -506,7 +521,7 @@ struct ReaderView: View {
                     chapterEnd
                         .padding(.vertical, Space.section)
                 }
-                .padding(.horizontal, webtoonSidePaddingPoints)
+                .padding(.horizontal, readerSidePaddingPoints)
                 .scrollTargetLayout()
             }
             .scrollPosition(id: $currentPageID, anchor: .top)
@@ -924,36 +939,58 @@ struct ReaderView: View {
     }
 
     var bottomBar: some View {
-        VStack(spacing: 2) {
-            Slider(value: pageBinding, in: 1...Double(max(pages.count, 2)), step: 1)
-                .accessibilityLabel("Page")
-                .accessibilityValue("Page \(pages.isEmpty ? 0 : currentIndex + 1) of \(pages.count)")
-                .padding(.horizontal, 16)
-                .padding(.top, 10)
-
-            HStack(spacing: 8) {
-                if store.settings.showPageNumber {
-                    Text("\(pages.isEmpty ? 0 : currentIndex + 1) of \(pages.count)")
-                        .foregroundStyle(.primary)
-                }
-                Spacer(minLength: 0)
-                Text(pagesLeftLabel)
-                    .foregroundStyle(.secondary)
+        HStack(spacing: 10) {
+            bottomBarButton(
+                systemImage: store.isBookmarked(chapter) ? "bookmark.fill" : "bookmark",
+                label: store.isBookmarked(chapter) ? "Remove bookmark" : "Bookmark chapter"
+            ) {
+                store.toggleBookmark(chapter)
             }
-            .font(.caption.monospacedDigit())
-            .lineLimit(1)
-            .padding(.horizontal, 20)
-            .padding(.bottom, 10)
+            .sensoryFeedback(.selection, trigger: store.isBookmarked(chapter))
+
+            HStack(spacing: 12) {
+                if store.settings.showPageNumber {
+                    Text("\(pages.isEmpty ? 0 : currentIndex + 1)")
+                        .font(.body.monospacedDigit())
+                        .foregroundStyle(.primary)
+                        .accessibilityHidden(true)
+                }
+                Slider(value: pageBinding, in: 1...Double(max(pages.count, 2)), step: 1)
+                    .accessibilityLabel("Page")
+                    .accessibilityValue("Page \(pages.isEmpty ? 0 : currentIndex + 1) of \(pages.count)")
+                if store.settings.showPageNumber {
+                    Text("\(pages.isEmpty ? 0 : pages.count)")
+                        .font(.body.monospacedDigit())
+                        .foregroundStyle(.primary)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity)
+            .frame(height: 56)
+            .glassEffect(.regular, in: .capsule)
+
+            bottomBarButton(systemImage: "gearshape", label: "Reader settings") {
+                showsSettings = true
+            }
         }
-        .frame(maxWidth: 600)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .padding(.horizontal, 4)
+        .frame(maxWidth: 620)
     }
 
-    var pagesLeftLabel: String {
-        let left = max(pages.count - (currentIndex + 1), 0)
-        guard left > 0 else { return "" }
-        return left == 1 ? "1 page left" : "\(left) pages left"
+    func bottomBarButton(
+        systemImage: String,
+        label: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.title2.weight(.medium))
+                .frame(width: 56, height: 56)
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .accessibilityLabel(label)
     }
 
     var pageBinding: Binding<Double> {
@@ -1012,6 +1049,18 @@ struct ReaderView: View {
     }
 
     func advanceAutoScroll() {
+        if !mode.isWebtoonLike {
+            guard !pages.isEmpty else {
+                autoScroll = false
+                return
+            }
+            guard !isOnTransitionPage, !isAtEnd else {
+                autoScroll = false
+                return
+            }
+            turnSpread(by: mode == .pagedRTL ? -1 : 1)
+            return
+        }
         let list = webtoonSections.flatMap(\.pages)
         guard let first = list.first else {
             autoScroll = false
@@ -1125,7 +1174,8 @@ struct ReaderView: View {
             panWideImages: aidoku.pansWideImages,
             splitWidePages: aidoku.splitsWidePagesPaged,
             rotateWidePages: aidoku.rotatesWidePagesPaged,
-            doubleTapEnabled: !aidoku.disableDoubleTap
+            doubleTapEnabled: !aidoku.disableDoubleTap,
+            sidePadding: readerSidePaddingPoints
         )
     }
 
@@ -1138,11 +1188,60 @@ struct ReaderView: View {
         )
     }
 
-    /// How much horizontal padding the long strip takes from its side padding setting.
-    var webtoonSidePaddingPoints: CGFloat {
+    /// How much horizontal padding the pages take from the side padding setting.
+    var readerSidePaddingPoints: CGFloat {
         let percent = CGFloat(store.settings.aidoku.webtoonSidePadding)
         guard percent > 0, viewSize.width > 0 else { return 0 }
         return viewSize.width * percent / 200
+    }
+
+    var cropBordersBinding: Binding<Bool> {
+        Binding(
+            get: {
+                mode.isWebtoonLike
+                    ? store.settings.aidoku.cropsWebtoonBorders
+                    : store.settings.aidoku.cropBorders
+            },
+            set: { value in
+                if mode.isWebtoonLike {
+                    store.settings.aidoku.cropsWebtoonBorders = value
+                } else {
+                    store.settings.aidoku.cropBorders = value
+                }
+            }
+        )
+    }
+
+    var autoScrollBinding: Binding<Bool> {
+        Binding(
+            get: { autoScroll },
+            set: { value in
+                guard value != autoScroll else { return }
+                toggleAutoScroll()
+            }
+        )
+    }
+
+    /// Keeps the screen in the orientation the reader setting asks for.
+    @MainActor
+    func applyReaderOrientation(_ option: ReaderOrientationOption) {
+        let mask: UIInterfaceOrientationMask
+        switch option {
+        case .device: mask = .all
+        case .portrait: mask = .portrait
+        case .landscape: mask = .landscape
+        }
+        TachidokuAppDelegate.orientationLock = mask
+        let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+            ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        guard let scene else { return }
+        scene.windows.first(where: \.isKeyWindow)?.rootViewController?
+            .setNeedsUpdateOfSupportedInterfaceOrientations()
+        if option != .device {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+        }
     }
 
     func handleWebtoonScroll(from oldY: CGFloat, to newY: CGFloat) {

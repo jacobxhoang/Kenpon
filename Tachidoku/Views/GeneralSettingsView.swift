@@ -162,8 +162,6 @@ struct CustomizeTabsView: View {
                     .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
-            } footer: {
-                Text("Drag to reorder. The tab bar holds up to \(AppTab.maxTabs) tabs, and at least one stays on.")
             }
 
             Section {
@@ -194,12 +192,6 @@ struct CustomizeTabsView: View {
                     tabRow(tab, enabled: false, isDisabled: !canAddTab)
                         .moveDisabled(true)
                 }
-            } footer: {
-                if !canAddTab {
-                    Text("Turn one tab off to add another.")
-                } else if !canRemoveTab {
-                    Text("At least one tab stays in the bar.")
-                }
             }
             }
             .themedListRow()
@@ -218,7 +210,8 @@ struct CustomizeTabsView: View {
     }
 
     private func tabRow(_ tab: AppTab, enabled: Bool, isDisabled: Bool) -> some View {
-        Button {
+        let isPinned = enabled && tab == .more
+        return Button {
             toggle(tab, enabled: enabled)
         } label: {
             HStack(spacing: 14) {
@@ -228,22 +221,28 @@ struct CustomizeTabsView: View {
                     .accessibilityHidden(true)
                 Text(tab.title)
                     .foregroundStyle(.primary)
+                if isPinned {
+                    Spacer(minLength: 8)
+                    Text("Always shown")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
-            .opacity(isDisabled ? 0.45 : 1)
+            .opacity(isDisabled && !isPinned ? 0.45 : 1)
         }
         .buttonStyle(.plain)
-        .disabled(isDisabled)
+        .disabled(isDisabled || isPinned)
         .accessibilityLabel(tab.title)
-        .accessibilityValue(enabled ? "Shown" : "Hidden")
+        .accessibilityValue(enabled ? (isPinned ? "Always shown" : "Shown") : "Hidden")
         .accessibilityAddTraits(enabled ? [.isSelected] : [])
     }
 
     private func toggle(_ tab: AppTab, enabled: Bool) {
         var tabs = enabledTabs
         if enabled {
-            guard tabs.count > 1 else { return }
+            guard tab != .more, tabs.count > 1 else { return }
             tabs.removeAll { $0 == tab }
         } else {
             guard tabs.count < AppTab.maxTabs else { return }

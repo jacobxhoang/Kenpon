@@ -346,10 +346,12 @@ final class TrackerStore {
         }
 
         save(account, for: service)
+        AppLog.info(.tracker, "Signed in to \(service.title)")
     }
 
     func signOut(of service: TrackerService) {
         deleteAccount(for: service)
+        AppLog.info(.tracker, "Signed out of \(service.title)")
     }
 
     private func authenticate(url: URL, callbackScheme: String) async throws -> URL {
@@ -464,6 +466,7 @@ final class TrackerStore {
                 do {
                     return try await refreshMAL(refreshToken: refresh)
                 } catch {
+                    AppLog.warning(.tracker, "Refreshing the MyAnimeList token failed: \(error.localizedDescription)")
                     deleteAccount(for: service)
                     throw TrackerError.notSignedIn(service)
                 }
@@ -501,6 +504,7 @@ final class TrackerStore {
             expiresAt: token.expiresIn.map { Date().addingTimeInterval($0) }
         )
         save(account, for: .myAnimeList)
+        AppLog.info(.tracker, "Refreshed the MyAnimeList token")
         return account.accessToken
     }
 
@@ -670,36 +674,48 @@ final class TrackerStore {
         service: TrackerService,
         makeRequest: @escaping (String) throws -> URLRequest
     ) async throws -> Data {
-        var token = try await validToken(for: service)
-        var (data, response) = try await URLSession.shared.data(for: makeRequest(token))
+        do {
+            var token = try await validToken(for: service)
+            var (data, response) = try await URLSession.shared.data(for: makeRequest(token))
 
-        if let http = response as? HTTPURLResponse, http.statusCode == 401 {
-            token = try await validToken(for: service, forceRefresh: true)
-            (data, response) = try await URLSession.shared.data(for: makeRequest(token))
-        }
+            if let http = response as? HTTPURLResponse, http.statusCode == 401 {
+                AppLog.debug(.tracker, "\(service.title) answered 401; refreshing the token")
+                token = try await validToken(for: service, forceRefresh: true)
+                (data, response) = try await URLSession.shared.data(for: makeRequest(token))
+            }
 
-        guard let http = response as? HTTPURLResponse else {
-            throw TrackerError.message("\(service.title) did not answer.")
+            guard let http = response as? HTTPURLResponse else {
+                throw TrackerError.message("\(service.title) did not answer.")
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                throw TrackerError.message(
+                    Self.serviceMessage(from: data) ?? "\(service.title) answered \(http.statusCode)."
+                )
+            }
+            AppLog.debug(.tracker, "\(service.title) answered HTTP \(http.statusCode) (\(data.count) bytes)")
+            return data
+        } catch {
+            AppLog.error(.tracker, "\(service.title) request failed: \(error.localizedDescription)")
+            throw error
         }
-        guard (200..<300).contains(http.statusCode) else {
-            throw TrackerError.message(
-                Self.serviceMessage(from: data) ?? "\(service.title) answered \(http.statusCode)."
-            )
-        }
-        return data
     }
 
     private static func tokenResponse(for request: URLRequest, service: TrackerService) async throws -> TrackerTokenResponse {
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw TrackerError.message(
-                serviceMessage(from: data) ?? "\(service.title) did not accept the sign in."
-            )
-        }
         do {
-            return try JSONDecoder().decode(TrackerTokenResponse.self, from: data)
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                throw TrackerError.message(
+                    serviceMessage(from: data) ?? "\(service.title) did not accept the sign in."
+                )
+            }
+            do {
+                return try JSONDecoder().decode(TrackerTokenResponse.self, from: data)
+            } catch {
+                throw TrackerError.message("\(service.title) sent a sign-in answer Tachidoku could not read.")
+            }
         } catch {
-            throw TrackerError.message("\(service.title) sent a sign-in answer Tachidoku could not read.")
+            AppLog.error(.tracker, "\(service.title) sign-in request failed: \(error.localizedDescription)")
+            throw error
         }
     }
 
@@ -749,8 +765,10 @@ final class TrackerStore {
         do {
             return try work()
         } catch let error as TrackerError {
+            AppLog.warning(.tracker, "\(service.title): \(error.localizedDescription)")
             throw error
         } catch {
+            AppLog.warning(.tracker, "\(service.title) sent an answer Tachidoku could not read: \(error.localizedDescription)")
             throw TrackerError.message("\(service.title) sent an answer Tachidoku could not read.")
         }
     }

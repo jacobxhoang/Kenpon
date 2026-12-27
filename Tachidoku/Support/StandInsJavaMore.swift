@@ -45,9 +45,25 @@ final class NativeDecimalFormat {
     }
 }
 
-/// A java.io.PrintStream: what a source printed while running, kept aside.
+/// A java.io.PrintStream: what a source printed while running, kept aside and written to the log.
 final class NativePrintStream {
     var text = ""
+    private let label: String
+    private var lineBuffer = ""
+
+    init(label: String = "PrintStream") {
+        self.label = label
+    }
+
+    func write(_ chunk: String) {
+        text += chunk
+        lineBuffer += chunk
+        while let newline = lineBuffer.firstIndex(of: "\n") {
+            let line = String(lineBuffer[..<newline])
+            lineBuffer = String(lineBuffer[lineBuffer.index(after: newline)...])
+            if !line.isEmpty { AppLog.debug(.java, "\(label): \(line)") }
+        }
+    }
 }
 
 /// A comparator built from key selectors, as compareBy and Comparator.comparing make.
@@ -212,15 +228,15 @@ extension VirtualMachine {
     }
 
     private func installPrintStreamStandIns() {
-        let outHandle = allocateForeign("java.io.PrintStream", NativePrintStream())
-        let errHandle = allocateForeign("java.io.PrintStream", NativePrintStream())
+        let outHandle = allocateForeign("java.io.PrintStream", NativePrintStream(label: "System.out"))
+        let errHandle = allocateForeign("java.io.PrintStream", NativePrintStream(label: "System.err"))
         libraryStaticFields["java.lang.System.out"] = UInt64(outHandle)
         libraryStaticFields["java.lang.System.err"] = UInt64(errHandle)
         let owner = "java.io.PrintStream"
         func append(_ vm: VirtualMachine, _ args: [UInt32], _ text: String, newline: Bool) -> RuntimeValue {
             if let stream = vm.payload(at: vm.handle(args, 0), as: NativePrintStream.self) {
-                stream.text += text
-                if newline { stream.text += "\n" }
+                if !text.isEmpty { stream.write(text) }
+                if newline { stream.write("\n") }
             }
             return .void
         }
@@ -292,19 +308,19 @@ extension VirtualMachine {
         register("\(owner).checkError()Z") { _, _ in .int(0) }
         register("kotlin.io.ConsoleKt.println(Ljava/lang/Object;)V") { vm, args in
             if let stream = vm.payload(at: UInt32(truncatingIfNeeded: vm.libraryStaticFields["java.lang.System.out"] ?? 0), as: NativePrintStream.self) {
-                stream.text += vm.stringValue(of: vm.handle(args, 0)) + "\n"
+                stream.write(vm.stringValue(of: vm.handle(args, 0)) + "\n")
             }
             return .void
         }
         register("kotlin.io.ConsoleKt.println()V") { vm, _ in
             if let stream = vm.payload(at: UInt32(truncatingIfNeeded: vm.libraryStaticFields["java.lang.System.out"] ?? 0), as: NativePrintStream.self) {
-                stream.text += "\n"
+                stream.write("\n")
             }
             return .void
         }
         register("kotlin.io.ConsoleKt.print(Ljava/lang/Object;)V") { vm, args in
             if let stream = vm.payload(at: UInt32(truncatingIfNeeded: vm.libraryStaticFields["java.lang.System.out"] ?? 0), as: NativePrintStream.self) {
-                stream.text += vm.stringValue(of: vm.handle(args, 0))
+                stream.write(vm.stringValue(of: vm.handle(args, 0)))
             }
             return .void
         }

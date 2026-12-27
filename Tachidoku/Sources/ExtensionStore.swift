@@ -78,13 +78,17 @@ final class ExtensionStore {
         let metadataURL = self.metadataURL
         let root = self.root
         let loaded = await Task.detached(priority: .userInitiated) {
-            guard let data = try? Data(contentsOf: metadataURL),
-                  let payload = try? JSONDecoder().decode(Payload.self, from: data)
-            else { return [InstalledExtension]() }
-
-            // Drop entries whose file went away.
-            return payload.extensions.filter {
-                FileManager.default.fileExists(atPath: root.appendingPathComponent($0.fileName).path)
+            guard FileManager.default.fileExists(atPath: metadataURL.path) else { return [InstalledExtension]() }
+            do {
+                let data = try Data(contentsOf: metadataURL)
+                let payload = try JSONDecoder().decode(Payload.self, from: data)
+                // Drop entries whose file went away.
+                return payload.extensions.filter {
+                    FileManager.default.fileExists(atPath: root.appendingPathComponent($0.fileName).path)
+                }
+            } catch {
+                AppLog.warning(.extensions, "Could not read the installed extension list: \(error.localizedDescription)")
+                return [InstalledExtension]()
             }
         }.value
 
@@ -167,9 +171,15 @@ final class ExtensionStore {
     func install(data: Data, fileExtension: String = "apk") async throws -> InstalledExtension {
         let root = self.root
         let fileExtension = fileExtension.isEmpty ? "apk" : fileExtension
-        let installed = try await Task.detached(priority: .userInitiated) {
-            try Self.write(data: data, fileExtension: fileExtension, root: root)
-        }.value
+        let installed: InstalledExtension
+        do {
+            installed = try await Task.detached(priority: .userInitiated) {
+                try Self.write(data: data, fileExtension: fileExtension, root: root)
+            }.value
+        } catch {
+            AppLog.error(.extensions, "Could not install an extension package: \(error.localizedDescription)")
+            throw error
+        }
 
         extensions.removeAll { $0.packageName == installed.packageName }
         extensions.insert(installed, at: 0)
@@ -180,6 +190,7 @@ final class ExtensionStore {
         revision += 1
 
         save()
+        AppLog.info(.extensions, "Imported extension \(installed.displayName) \(installed.versionName) (\(installed.packageName))")
 
         return installed
     }
@@ -224,6 +235,7 @@ final class ExtensionStore {
         sizeCache[`extension`.packageName] = nil
         revision += 1
         save()
+        AppLog.info(.extensions, "Removed extension \(`extension`.displayName) (\(`extension`.packageName))")
     }
 
     func removeAll() {
@@ -236,6 +248,7 @@ final class ExtensionStore {
         sizeCache.removeAll()
         revision += 1
         save()
+        AppLog.info(.extensions, "Removed every imported extension")
     }
 
     // MARK: - Cookies

@@ -108,6 +108,10 @@ final class AppStore {
 
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
+        AppLog.info(.app, "Tachidoku \(version) (\(build)) started on \(ProcessInfo.processInfo.operatingSystemVersionString)")
+
         downloads.sourceLookup = { [weak self] id in self?.source(id: id) }
         reloadScriptedSources()
 
@@ -180,6 +184,9 @@ final class AppStore {
             lastAutomaticBackup = state.lastAutomaticBackup
             trackerLinks = state.trackerLinks ?? [:]
             selectedTab = Self.startingTab(for: settings, lastOpened: state.lastOpenedTab)
+            AppLog.info(.store, "State loaded: \(library.count) titles, \(history.count) history entries, \(trackerLinks.count) tracker links")
+        } else {
+            AppLog.info(.store, "No saved state was found; starting fresh")
         }
 
         if state != nil {
@@ -219,6 +226,7 @@ final class AppStore {
             hostInstalled = hostCache.installed
             hostSources = hostCache.sources.map { YomuRuntimeSource(info: $0) }
             invalidateSourceCache()
+            AppLog.debug(.runtime, "Loaded cached extension list: \(hostInstalled.count) extensions, \(hostSources.count) sources")
         }
         if yomu_jvm_is_bundled() {
             // Read the host once the cached lists are in place, so unchanged packages keep their
@@ -338,10 +346,13 @@ final class AppStore {
     }
 
     private nonisolated static func readState(at url: URL) -> PersistedState? {
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
-              let state = try? JSONDecoder().decode(PersistedState.self, from: data)
-        else { return nil }
-        return state
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+        do {
+            return try JSONDecoder().decode(PersistedState.self, from: data)
+        } catch {
+            AppLog.error(.store, "Could not read the saved state: \(error.localizedDescription)")
+            return nil
+        }
     }
 
     /// The app was called Yomu and, before that, MangaShelf: what it kept in those folders — the
@@ -387,8 +398,15 @@ final class AppStore {
     private func saveHostCache(_ cache: HostCache) {
         let url = hostCacheURL
         Task.detached(priority: .utility) {
-            guard let data = try? JSONEncoder().encode(cache) else { return }
-            try? data.write(to: url, options: .atomic)
+            guard let data = try? JSONEncoder().encode(cache) else {
+                AppLog.warning(.store, "Could not encode the cached extension list")
+                return
+            }
+            do {
+                try data.write(to: url, options: .atomic)
+            } catch {
+                AppLog.warning(.store, "Could not save the cached extension list: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -421,6 +439,8 @@ final class AppStore {
 
     @MainActor
     private func loadHost() async {
+        let started = Date()
+        AppLog.debug(.runtime, "Refreshing installed extensions from the host")
         do {
             // Extensions and the app's web views must wear the same user agent: Cloudflare
             // ties its clearance to the browser that earned it.
@@ -467,11 +487,16 @@ final class AppStore {
                 await withTaskGroup(of: (String, [YomuSourceInfo]).self) { group in
                     for package in batch {
                         group.addTask {
-                            let list: YomuList<YomuSourceInfo>? = try? await ExtensionRuntime.shared.call(
-                                "sources",
-                                ["package": package]
-                            )
-                            return (package, list?.items ?? [])
+                            do {
+                                let list: YomuList<YomuSourceInfo> = try await ExtensionRuntime.shared.call(
+                                    "sources",
+                                    ["package": package]
+                                )
+                                return (package, list.items)
+                            } catch {
+                                AppLog.error(.runtime, "Could not list the sources of \(package): \(error.localizedDescription)")
+                                return (package, [])
+                            }
                         }
                     }
                     for await (package, sources) in group {
@@ -490,12 +515,14 @@ final class AppStore {
             if changed { saveHostCache(HostCache(installed: hostInstalled, sources: sources)) }
             let toWarm = didWarmHost ? needsLoading : packages
             didWarmHost = true
+            AppLog.info(.runtime, "Extension list refreshed in \(AppLog.elapsed(since: started)): \(installedItems.count) installed, \(sources.count) sources")
             warmHostExtensions(toWarm)
             Task { @MainActor [weak self] in
                 await self?.installMissingInterpreterCopies()
             }
         } catch {
             hostError = error.localizedDescription
+            AppLog.error(.runtime, "Refreshing installed extensions failed: \(error.localizedDescription)")
         }
     }
 
@@ -504,7 +531,12 @@ final class AppStore {
     @MainActor
     func removeHostExtension(_ item: YomuInstalled) async {
         guard ExtensionRuntime.shared.isBundled else { return }
-        let _: Bool? = try? await ExtensionRuntime.shared.call("uninstall", ["package": item.packageName])
+        AppLog.info(.extensions, "Removing extension \(item.name) (\(item.packageName))")
+        do {
+            let _: Bool? = try await ExtensionRuntime.shared.call("uninstall", ["package": item.packageName])
+        } catch {
+            AppLog.warning(.extensions, "The host could not uninstall \(item.packageName): \(error.localizedDescription)")
+        }
         hostInstalled.removeAll { $0.packageName == item.packageName }
         if let local = extensionStore.extensions.first(where: { $0.packageName == item.packageName }) {
             extensionStore.remove(local)
@@ -560,19 +592,28 @@ final class AppStore {
     @MainActor
     func updateHostExtension(_ item: YomuInstalled) async throws {
         guard let (repository, entry) = update(for: item) else { return }
+        AppLog.info(.extensions, "Updating \(item.packageName) from \(item.versionName) to \(entry.version)")
 
         do {
             try await installHostPackage(entry, in: repository)
         } catch {
             // An index entry can name a package the repository has since moved: read the
             // catalogue again and try the address it gives now, once.
-            guard ExtensionRuntime.isMissingDownload(error) else { throw error }
+            guard ExtensionRuntime.isMissingDownload(error) else {
+                AppLog.error(.extensions, "Could not update \(item.packageName): \(error.localizedDescription)")
+                throw error
+            }
+            AppLog.warning(.extensions, "The download for \(item.packageName) moved; refreshing the repository")
             await extensionRepositories.refresh(repository)
             guard let (freshRepository, fresh) = update(for: item),
                   let freshURL = fresh.apkURL, freshURL != entry.apkURL
-            else { throw error }
+            else {
+                AppLog.error(.extensions, "Could not update \(item.packageName) after refreshing the repository")
+                throw error
+            }
             try await installHostPackage(fresh, in: freshRepository)
         }
+        AppLog.info(.extensions, "Extension \(item.packageName) updated")
         await refreshHost()
     }
 
@@ -584,6 +625,7 @@ final class AppStore {
         _ entry: RepositoryExtension,
         in repository: ExtensionRepositories.Repository
     ) async throws {
+        AppLog.info(.extensions, "Installing \(entry.packageName) \(entry.version) from \(repository.name ?? repository.urlString)")
         let params = hostInstallParams(for: entry, in: repository)
         let apkURL = entry.apkURL
         let download = apkURL.map { url in
@@ -603,9 +645,15 @@ final class AppStore {
                 let fileExtension = apkURL.pathExtension.isEmpty
                     ? "apk"
                     : apkURL.pathExtension.lowercased()
-                _ = try? await extensionStore.install(data: data, fileExtension: fileExtension)
+                do {
+                    _ = try await extensionStore.install(data: data, fileExtension: fileExtension)
+                } catch {
+                    AppLog.warning(.extensions, "The interpreter copy of \(entry.packageName) could not be saved: \(error.localizedDescription)")
+                }
             }
+            AppLog.info(.extensions, "Installed \(entry.packageName) \(entry.version)")
         } catch {
+            AppLog.error(.extensions, "Could not install \(entry.packageName): \(error.localizedDescription)")
             download?.cancel()
             throw error
         }
@@ -669,11 +717,17 @@ final class AppStore {
     private nonisolated static func fetchPackage(_ url: URL) async throws -> Data {
         var request = URLRequest(url: url)
         request.timeoutInterval = 60
-        let (data, response) = try await URLSession.shared.data(for: request)
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            throw RepositoryError.badResponse(http.statusCode)
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                AppLog.warning(.extensions, "Downloading \(url.lastPathComponent) answered HTTP \(http.statusCode)")
+                throw RepositoryError.badResponse(http.statusCode)
+            }
+            return data
+        } catch {
+            AppLog.error(.extensions, "Could not download \(url.absoluteString): \(error.localizedDescription)")
+            throw error
         }
-        return data
     }
 
     // MARK: - Sources
@@ -912,6 +966,9 @@ final class AppStore {
             guard let self else { return }
             scriptedSources = result.sources
             scriptErrors = result.errors
+            if !result.errors.isEmpty {
+                AppLog.warning(.script, "Script sources reported errors: \(result.errors.joined(separator: "; "))")
+            }
             invalidateSourceCache()
         }
     }
@@ -921,6 +978,7 @@ final class AppStore {
         scriptedSources.removeAll { $0.id == source.id }
         scriptedSources.insert(source, at: 0)
         invalidateSourceCache()
+        AppLog.info(.script, "Added script source \(source.name)")
         return source
     }
 
@@ -1193,6 +1251,8 @@ final class AppStore {
             )
         }
         updateTotal = jobs.count
+        let updateStarted = Date()
+        AppLog.info(.store, "Checking \(jobs.count) titles for updates")
 
         let found = await withTaskGroup(of: (String, [Chapter]?, Chapter?, Int?, Int?).self) { group in
             var next = 0
@@ -1249,6 +1309,8 @@ final class AppStore {
 
         lastUpdateCheck = Date()
         save()
+        let updated = found.filter { $0.1 != nil }.count
+        AppLog.info(.store, "Update check finished in \(AppLog.elapsed(since: updateStarted)): \(updated) of \(jobs.count) titles answered")
     }
 
     /// One title to check: its source, its chapter list and what was already seen.
@@ -1270,7 +1332,11 @@ final class AppStore {
     private nonisolated static func inspect(
         _ job: UpdateJob
     ) async -> (String, [Chapter]?, Chapter?, Int?, Int?) {
-        guard let list = try? await job.source.chapters(for: job.manga) else {
+        let list: [Chapter]
+        do {
+            list = try await job.source.chapters(for: job.manga)
+        } catch {
+            AppLog.warning(.store, "Update check failed for \(job.manga.title): \(error.localizedDescription)")
             return (job.id, nil, nil, nil, nil)
         }
         if !list.isEmpty {
@@ -1461,6 +1527,7 @@ final class AppStore {
     func clearHistory() {
         guard !history.isEmpty else { return }
         history.removeAll()
+        AppLog.info(.store, "Cleared reading history")
         save()
     }
 
@@ -1569,6 +1636,7 @@ final class AppStore {
     /// Clears the tracker links kept for titles, as the settings page's Clear Tracked Manga does.
     func clearTrackedManga() {
         trackerLinks.removeAll()
+        AppLog.info(.store, "Cleared tracker links")
         save()
     }
 
@@ -1580,12 +1648,15 @@ final class AppStore {
         }.value
         URLCache.shared.removeAllCachedResponses()
         HTTPCookieStorage.shared.removeCookies(since: .distantPast)
+        AppLog.info(.store, "Cleared image cache, URL cache and cookies")
     }
 
     /// Takes the history entries whose titles are no longer in the library.
     func clearHistoryExcludingLibrary() {
         let ids = Set(library.map(\.manga.id))
+        let before = history.count
         history.removeAll { !ids.contains($0.manga.id) }
+        AppLog.info(.store, "Removed history for titles outside the library (\(before - history.count) entries)")
         save()
     }
 
@@ -1594,6 +1665,7 @@ final class AppStore {
         settings = Settings()
         downloads.parallelDownloads = settings.parallelDownloads
         invalidateSourceCache()
+        AppLog.notice(.store, "Settings reset to defaults")
         save()
     }
 
@@ -1612,6 +1684,7 @@ final class AppStore {
         settings = Settings()
         downloads.parallelDownloads = settings.parallelDownloads
         invalidateSourceCache()
+        AppLog.notice(.store, "Library, history and settings reset")
         save()
     }
 
@@ -1801,9 +1874,16 @@ final class AppStore {
     /// up the screen that asked for it.
     func exportBackupData() async throws -> Data {
         let snapshot = backupSnapshot(exported: Date())
-        return try await Task.detached(priority: .userInitiated) {
-            try Self.encoder.encode(snapshot)
-        }.value
+        do {
+            let data = try await Task.detached(priority: .userInitiated) {
+                try Self.encoder.encode(snapshot)
+            }.value
+            AppLog.info(.backup, "Prepared backup: \(snapshot.library.count) titles, \(data.count) bytes")
+            return data
+        } catch {
+            AppLog.error(.backup, "Could not encode the backup: \(error.localizedDescription)")
+            throw error
+        }
     }
 
     /// The whole of what the app holds as a backup value, ready to encode on any thread.
@@ -1878,10 +1958,16 @@ final class AppStore {
         let directory = automaticBackupDirectory
         let url = directory.appendingPathComponent("Tachidoku auto \(Int(now.timeIntervalSince1970)).json")
         let backups = await Task.detached(priority: .utility) { () -> [AutomaticBackup]? in
-            guard let data = try? Self.encoder.encode(snapshot) else { return nil }
+            guard let data = try? Self.encoder.encode(snapshot) else {
+                AppLog.error(.backup, "An automatic backup could not be encoded")
+                return nil
+            }
             let manager = FileManager.default
             try? manager.createDirectory(at: directory, withIntermediateDirectories: true)
-            guard (try? data.write(to: url, options: .atomic)) != nil else { return nil }
+            guard (try? data.write(to: url, options: .atomic)) != nil else {
+                AppLog.error(.backup, "An automatic backup could not be written to disk")
+                return nil
+            }
             let list = Self.automaticBackupFiles(in: directory)
             for old in list.dropFirst(Self.automaticBackupLimit) {
                 try? manager.removeItem(at: old.url)
@@ -1892,6 +1978,7 @@ final class AppStore {
 
         automaticBackups = backups
         lastAutomaticBackup = now
+        AppLog.info(.backup, "Wrote an automatic backup (\(backups.first?.size ?? 0) bytes)")
         save()
     }
 
@@ -1902,6 +1989,7 @@ final class AppStore {
         Task.detached(priority: .utility) {
             try? FileManager.default.removeItem(at: url)
         }
+        AppLog.info(.backup, "Removed an automatic backup")
     }
 
     private nonisolated static func automaticBackupFiles(in directory: URL) -> [AutomaticBackup] {
@@ -1934,7 +2022,10 @@ final class AppStore {
         let formats: Set<String> = ["Tachidoku backup", "Yomu backup", "MangaShelf backup"]
         guard let backup = try? Self.decoder.decode(Backup.self, from: data),
               formats.contains(backup.format)
-        else { throw BackupError.notABackup }
+        else {
+            AppLog.error(.backup, "The selected file is not a Tachidoku backup")
+            throw BackupError.notABackup
+        }
         apply(backup)
     }
 
@@ -1946,7 +2037,10 @@ final class AppStore {
         let backup = try await Task.detached(priority: .userInitiated) { () throws -> Backup in
             guard let backup = try? Self.decoder.decode(Backup.self, from: data),
                   formats.contains(backup.format)
-            else { throw BackupError.notABackup }
+            else {
+                AppLog.error(.backup, "The selected file is not a Tachidoku backup")
+                throw BackupError.notABackup
+            }
             return backup
         }.value
         apply(backup)
@@ -1954,6 +2048,7 @@ final class AppStore {
 
     @MainActor
     private func apply(_ backup: Backup) {
+        AppLog.info(.backup, "Restoring backup from \(backup.exported): \(backup.library.count) titles, \(backup.history.count) history entries")
         library = backup.library
         progress = backup.progress
         readChapters = backup.readChapters
@@ -2105,8 +2200,14 @@ final class AppStore {
             saveCondition.unlock()
 
             if let data = try? saveEncoder.encode(state) {
-                try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                try? data.write(to: stateURL, options: .atomic)
+                do {
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    try data.write(to: stateURL, options: .atomic)
+                } catch {
+                    AppLog.error(.store, "Could not write the app state: \(error.localizedDescription)")
+                }
+            } else {
+                AppLog.error(.store, "Could not encode the app state")
             }
 
             saveCondition.lock()

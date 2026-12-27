@@ -17,6 +17,7 @@ struct MangaSeasonsSection: View {
     let isLoadingSeasons: Bool
     let error: String?
     let source: (any MangaSource)?
+    var transitionNamespace: Namespace.ID? = nil
     let onRetry: () -> Void
 
     var body: some View {
@@ -31,7 +32,7 @@ struct MangaSeasonsSection: View {
                     ProgressView()
                 }
             }
-            .padding(.horizontal, Space.edge)
+            .padding(.horizontal, 20)
             .padding(.bottom, 10)
 
             if let error {
@@ -54,62 +55,59 @@ struct MangaSeasonsSection: View {
                     .controlSize(.small)
                     .frame(minHeight: 44)
                 }
-                .padding(.horizontal, Space.edge)
+                .padding(.horizontal, 20)
                 .padding(.vertical, 12)
             } else if isLoadingSeasons && seasons.isEmpty {
                 ChapterPlaceholders(count: 4)
-                    .padding(.horizontal, Space.edge)
+                    .padding(.horizontal, 20)
                     .padding(.top, 4)
             } else if !isLoading && seasons.isEmpty {
                 Text("This source returned no seasons.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, Space.edge)
+                    .padding(.horizontal, 20)
                     .padding(.vertical, 16)
             } else {
-                Divider()
-                    .padding(.horizontal, Space.edge)
+                DetailListDivider()
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(seasons) { season in
                         NavigationLink {
-                            MangaDetailView(manga: season)
+                            MangaDetailView(manga: season, transitionNamespace: transitionNamespace)
                         } label: {
                             seasonRow(season)
                         }
                         .buttonStyle(PressedButtonStyle())
-
-                        if season.id != seasons.last?.id {
-                            Divider()
-                                .padding(.horizontal, Space.edge)
-                        }
+                        DetailListDivider()
                     }
                 }
+                Color.clear.frame(height: 28)
             }
         }
     }
 
     private func seasonRow(_ season: Manga) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             MangaCover(manga: season, source: source, cornerRadius: 4)
                 .frame(width: 40)
+                .modifier(CoverZoomSource(id: season.id, namespace: transitionNamespace))
 
             VStack(alignment: .leading, spacing: 8 / 3) {
                 Text(season.title)
-                    .font(.callout)
-                    .lineLimit(2)
+                    .font(.system(size: 16))
+                    .lineLimit(1)
                     .multilineTextAlignment(.leading)
                 if let number = season.seasonNumber,
                    !season.title.localizedCaseInsensitiveContains("season") {
                     Text(seasonText(number))
-                        .font(.footnote)
+                        .font(.system(size: 14))
                         .foregroundStyle(.secondary)
                 }
             }
 
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, Space.edge)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 22 / 3)
         .contentShape(Rectangle())
     }
 
@@ -141,35 +139,71 @@ struct DetailLabelPill: View {
     let text: String
     var background: Color? = nil
 
-    @Environment(\.appTheme) private var theme
-
     var body: some View {
         Text(text)
             .lineLimit(1)
-            .foregroundStyle(.primary)
-            .font(.footnote.weight(.medium))
-            .padding(.vertical, 5)
-            .padding(.horizontal, 10)
-            .background(background ?? theme.surfaceVariant)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .foregroundStyle(.secondary)
+            .font(.caption2)
+            .padding(.vertical, 4)
+            .padding(.horizontal, 8)
+            .background(background ?? Color(uiColor: .tertiarySystemFill))
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 }
 
-/// The 46 by 46 action buttons of the details header: filled with the accent when selected,
-/// a soft grey otherwise.
+/// The full-width line Aidoku draws between the title details and its chapter rows.
+struct DetailListDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(Color(uiColor: .separator))
+            .frame(height: 1)
+    }
+}
+
+/// Marks a cover as the source of the zoom transition into its title page.
+struct CoverZoomSource: ViewModifier {
+    let id: String
+    let namespace: Namespace.ID?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let namespace {
+            content.matchedTransitionSource(id: id, in: namespace)
+        } else {
+            content
+        }
+    }
+}
+
+/// Gives a title page the zoom transition from the cover that opened it.
+struct CoverZoomDestination: ViewModifier {
+    let id: String
+    let namespace: Namespace.ID?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let namespace {
+            content.navigationTransition(.zoom(sourceID: id, in: namespace))
+        } else {
+            content
+        }
+    }
+}
+
+/// The action buttons of the details header, laid out the way Aidoku draws them:
+/// filled with the accent when selected, a soft fill otherwise.
 struct DetailActionButtonStyle: ButtonStyle {
     var selected = false
     var primary: Color = .accentColor
-    var onPrimary: Color = .white
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(selected ? onPrimary : primary)
-            .opacity(configuration.isPressed ? 0.45 : 1)
-            .font(.callout.weight(.bold))
-            .frame(width: 46, height: 46)
-            .background(selected ? primary : primary.opacity(0.15))
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .foregroundStyle(selected ? Color.white : primary)
+            .opacity(configuration.isPressed ? 0.4 : 1)
+            .font(.system(size: 16, weight: .semibold))
+            .frame(width: 40, height: 32)
+            .background(selected ? primary : Color(uiColor: .secondarySystemFill))
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             .contentShape(Rectangle())
     }
 }

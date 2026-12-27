@@ -98,6 +98,7 @@ struct RepositoryView: View {
             }
         }
         .themedScreenBackground()
+        .animation(.easeInOut(duration: 0.25), value: entries.count)
         .navigationTitle(repository.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -230,8 +231,14 @@ struct RepositoryView: View {
     @ViewBuilder
     private var placeholder: some View {
         if isLoading {
-            ProgressView("Loading the index…")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            List {
+                Section {
+                    SearchResultPlaceholders(count: 6)
+                }
+                .themedListRow()
+            }
+            .listStyle(.insetGrouped)
+            .transition(.opacity)
         } else if let message = store.extensionRepositories.error(for: repository) {
             ContentUnavailableView {
                 Label("The index could not be read", systemImage: "exclamationmark.triangle")

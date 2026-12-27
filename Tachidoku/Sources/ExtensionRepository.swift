@@ -349,6 +349,7 @@ final class ExtensionRepositories {
         }
 
         let fetched = try await Self.fetchIndex(url: url)
+        AppLog.info(.extensions, "Added repository \(fetched.name ?? address) (\(fetched.entries.count) extensions)")
         // Changes land on the main thread: views read and observe these lists, and the fetch
         // above is the only part that should run off it.
         await MainActor.run {
@@ -394,7 +395,10 @@ final class ExtensionRepositories {
             let fetched = try await Self.fetchIndex(url: url)
             await MainActor.run { apply(.success(fetched), to: repository) }
         } catch {
-            await MainActor.run { errors[repository.id] = error.localizedDescription }
+            await MainActor.run {
+                errors[repository.id] = error.localizedDescription
+                AppLog.warning(.extensions, "Repository \(repository.name ?? repository.urlString) refresh failed: \(error.localizedDescription)")
+            }
         }
         await MainActor.run { loading.remove(repository.id) }
     }
@@ -480,6 +484,7 @@ final class ExtensionRepositories {
             revision += 1
         case .failure(let error):
             errors[repository.id] = error.localizedDescription
+            AppLog.warning(.extensions, "Repository \(repository.name ?? repository.urlString) refresh failed: \(error.localizedDescription)")
         }
     }
 
@@ -507,6 +512,7 @@ final class ExtensionRepositories {
     }
 
     static func fetchIndex(url: URL) async throws -> RepositoryIndex {
+        let started = Date()
         let base = url.deletingLastPathComponent()
         async let metadataTask = repositoryMetadata(baseURL: base)
 
@@ -523,10 +529,12 @@ final class ExtensionRepositories {
         do {
             (data, response) = try await URLSession.shared.data(for: request)
         } catch {
+            AppLog.error(.extensions, "Could not fetch repository index \(url.absoluteString): \(error.localizedDescription)")
             throw RepositoryError.badAddress
         }
 
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            AppLog.warning(.extensions, "Repository index \(url.absoluteString) answered HTTP \(http.statusCode)")
             throw RepositoryError.badResponse(http.statusCode)
         }
 
@@ -535,21 +543,28 @@ final class ExtensionRepositories {
         // Repositories publish index.json or index.min.json, or index.pb — a protobuf
         // catalogue, sometimes gzipped. Pick the reader by what actually arrived, and read
         // each catalogue once: an index can be megabytes of JSON or protobuf.
-        if Gzip.isGzip(data) || isProtobuf(data) {
-            let parsed = try protobufIndexDetails(data: data, baseURL: base)
+        do {
+            if Gzip.isGzip(data) || isProtobuf(data) {
+                let parsed = try protobufIndexDetails(data: data, baseURL: base)
+                AppLog.info(.extensions, "Read protobuf repository index \(url.absoluteString) in \(AppLog.elapsed(since: started)) (\(parsed.entries.count) extensions)")
+                return RepositoryIndex(
+                    entries: parsed.entries,
+                    signingKey: parsed.signingKey ?? metadata.signingKey,
+                    name: metadata.name
+                )
+            }
+
+            let parsed = try jsonIndexDetails(data: data, baseURL: url)
+            AppLog.info(.extensions, "Read repository index \(url.absoluteString) in \(AppLog.elapsed(since: started)) (\(parsed.entries.count) extensions)")
             return RepositoryIndex(
                 entries: parsed.entries,
                 signingKey: parsed.signingKey ?? metadata.signingKey,
-                name: metadata.name
+                name: metadata.name ?? parsed.name
             )
+        } catch {
+            AppLog.warning(.extensions, "Could not read repository index \(url.absoluteString): \(error.localizedDescription)")
+            throw error
         }
-
-        let parsed = try jsonIndexDetails(data: data, baseURL: url)
-        return RepositoryIndex(
-            entries: parsed.entries,
-            signingKey: parsed.signingKey ?? metadata.signingKey,
-            name: metadata.name ?? parsed.name
-        )
     }
 
     /// A repository's repo.json names it and gives the key it signs its packages with: classic

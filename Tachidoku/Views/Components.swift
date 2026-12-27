@@ -11,6 +11,7 @@ struct MangaCover: View {
     var source: MangaSource?
     var cornerRadius: CGFloat = 12
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var image: UIImage?
 
     var body: some View {
@@ -22,6 +23,7 @@ struct MangaCover: View {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
+                        .transition(.opacity)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
@@ -31,7 +33,12 @@ struct MangaCover: View {
             }
             .accessibilityHidden(true)
             .task(id: coverKey) {
-                image = await ImageStore.shared.coverImage(for: manga, source: source)
+                let loaded = await ImageStore.shared.coverImage(for: manga, source: source)
+                if reduceMotion {
+                    image = loaded
+                } else {
+                    withAnimation(.easeOut(duration: 0.22)) { image = loaded }
+                }
             }
     }
 
@@ -47,6 +54,7 @@ struct MangaCover: View {
 struct SourceCoverCell: View {
     let manga: Manga
     var source: MangaSource?
+    var transitionNamespace: Namespace.ID? = nil
 
     private static let gradient = Gradient(
         colors: (0...24).map { offset -> Color in
@@ -57,6 +65,7 @@ struct SourceCoverCell: View {
 
     var body: some View {
         MangaCover(manga: manga, source: source, cornerRadius: 5)
+            .modifier(CoverZoomSource(id: manga.id, namespace: transitionNamespace))
             .overlay {
                 LinearGradient(gradient: Self.gradient, startPoint: .top, endPoint: .bottom)
             }
@@ -126,12 +135,14 @@ struct ExtensionIcon: View {
         .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
         .task(id: url) {
             if loadedURL == url, image != nil { return }
-            image = nil
             loadedURL = url
-            guard let url else { return }
+            guard let url else {
+                withAnimation(.easeOut(duration: 0.18)) { image = nil }
+                return
+            }
             let loaded = await ImageStore.shared.extensionIcon(for: url)
             guard !Task.isCancelled, loadedURL == url else { return }
-            image = loaded
+            withAnimation(.easeOut(duration: 0.22)) { image = loaded }
         }
         .accessibilityHidden(true)
     }
@@ -177,30 +188,62 @@ struct PressedButtonStyle: ButtonStyle {
     }
 }
 
+/// A soft light sweeping across placeholder shapes while content loads.
+private struct ShimmerModifier: ViewModifier {
+    var active = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var phase: CGFloat = -1
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if active && !reduceMotion {
+                    GeometryReader { geometry in
+                        LinearGradient(
+                            colors: [.clear, Color.white.opacity(0.9), .clear],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(width: max(geometry.size.width * 0.6, 90))
+                        .rotationEffect(.degrees(16))
+                        .offset(x: phase * (geometry.size.width + 200))
+                    }
+                    .mask(content)
+                    .allowsHitTesting(false)
+                }
+            }
+            .onAppear {
+                guard active, !reduceMotion else { return }
+                phase = -0.4
+                withAnimation(.linear(duration: 1.3).repeatForever(autoreverses: false)) {
+                    phase = 1.2
+                }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+extension View {
+    /// Sweeps a soft highlight over skeleton shapes while a screen loads.
+    func shimmering(_ active: Bool = true) -> some View {
+        modifier(ShimmerModifier(active: active))
+    }
+}
+
 /// Cover-shaped placeholders while a catalogue loads: the space a cover will take is held from
 /// the start, so nothing jumps when the titles arrive.
 struct CoverPlaceholders: View {
     var count = 9
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var dimmed = false
-
     var body: some View {
         MangaGrid {
             ForEach(0..<count, id: \.self) { _ in
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.secondary.opacity(0.12))
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(Color.secondary.opacity(0.14))
                     .aspectRatio(2.0 / 3.0, contentMode: .fit)
             }
         }
-        .opacity(dimmed ? 0.5 : 1)
-        .animation(
-            reduceMotion ? nil : .easeInOut(duration: 0.9).repeatForever(autoreverses: true),
-            value: dimmed
-        )
-        .onAppear {
-            if !reduceMotion { dimmed = true }
-        }
+        .shimmering()
         .accessibilityHidden(true)
     }
 }
@@ -209,43 +252,53 @@ struct CoverPlaceholders: View {
 struct ChapterPlaceholders: View {
     var count = 6
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var dimmed = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(0..<count, id: \.self) { index in
+                VStack(alignment: .leading, spacing: 8 / 3) {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Color.secondary.opacity(0.14))
+                        .frame(width: index.isMultiple(of: 2) ? 170 : 140, height: 13)
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Color.secondary.opacity(0.1))
+                        .frame(width: index.isMultiple(of: 3) ? 70 : 90, height: 11)
+                }
+                .padding(.vertical, 22 / 3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .shimmering()
+        .accessibilityHidden(true)
+    }
+}
+
+/// Result-shaped placeholder rows while a search is still asking its sources.
+struct SearchResultPlaceholders: View {
+    var count = 5
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(0..<count, id: \.self) { index in
-                HStack(spacing: 12) {
-                    Circle()
-                        .fill(Color.secondary.opacity(0.12))
-                        .frame(width: 30, height: 30)
+                HStack(spacing: Space.snug) {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(Color.secondary.opacity(0.14))
+                        .frame(width: 42, height: 63)
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Capsule()
-                            .fill(Color.secondary.opacity(0.12))
-                            .frame(width: 180, height: 12)
-                        Capsule()
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color.secondary.opacity(0.14))
+                            .frame(width: index.isMultiple(of: 2) ? 180 : 140, height: 14)
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
                             .fill(Color.secondary.opacity(0.1))
-                            .frame(width: 110, height: 10)
+                            .frame(width: 110, height: 11)
                     }
 
                     Spacer(minLength: 0)
                 }
-                .padding(.vertical, 12)
-
-                if index < count - 1 {
-                    Divider()
-                }
+                .padding(.vertical, 4)
             }
         }
-        .opacity(dimmed ? 0.5 : 1)
-        .animation(
-            reduceMotion ? nil : .easeInOut(duration: 0.9).repeatForever(autoreverses: true),
-            value: dimmed
-        )
-        .onAppear {
-            if !reduceMotion { dimmed = true }
-        }
+        .shimmering()
         .accessibilityHidden(true)
     }
 }

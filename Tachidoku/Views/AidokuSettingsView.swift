@@ -26,6 +26,7 @@ struct AppearanceSettingsView: View {
 
     var body: some View {
         Form {
+            Group {
             Section("Theme") {
                 Picker("Theme", selection: appearanceMode) {
                     ForEach(AppearanceMode.allCases) { mode in
@@ -55,7 +56,11 @@ struct AppearanceSettingsView: View {
                     "Pure black dark mode",
                     isOn: Binding(
                         get: { store.settings.aidoku.usesPureBlackDarkMode },
-                        set: { store.settings.aidoku.usesPureBlackDarkMode = $0 }
+                        set: { value in
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                store.settings.aidoku.usesPureBlackDarkMode = value
+                            }
+                        }
                     )
                 )
             }
@@ -133,6 +138,8 @@ struct AppearanceSettingsView: View {
                     )
                 )
             }
+            }
+            .themedListRow()
         }
         .listStyle(.insetGrouped)
         .themedScreenBackground()
@@ -148,15 +155,17 @@ struct AppearanceSettingsView: View {
                 return store.settings.aidoku.appAppearance == .dark ? .dark : .light
             },
             set: { mode in
-                switch mode {
-                case .system:
-                    store.settings.aidoku.useSystemAppearance = true
-                case .light:
-                    store.settings.aidoku.useSystemAppearance = false
-                    store.settings.aidoku.appAppearance = .light
-                case .dark:
-                    store.settings.aidoku.useSystemAppearance = false
-                    store.settings.aidoku.appAppearance = .dark
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    switch mode {
+                    case .system:
+                        store.settings.aidoku.useSystemAppearance = true
+                    case .light:
+                        store.settings.aidoku.useSystemAppearance = false
+                        store.settings.aidoku.appAppearance = .light
+                    case .dark:
+                        store.settings.aidoku.useSystemAppearance = false
+                        store.settings.aidoku.appAppearance = .dark
+                    }
                 }
             }
         )
@@ -169,7 +178,9 @@ struct AppearanceSettingsView: View {
         let palette = dark && store.settings.aidoku.usesPureBlackDarkMode ? base.pureBlack : base
 
         return Button {
-            store.settings.aidoku.appColorTheme = option
+            withAnimation(.easeInOut(duration: 0.25)) {
+                store.settings.aidoku.appColorTheme = option
+            }
         } label: {
             VStack(spacing: 6) {
                 ZStack(alignment: .topTrailing) {
@@ -317,8 +328,8 @@ struct AppearanceSettingsView: View {
 
             LinearGradient(
                 colors: [
-                    Color(uiColor: .secondarySystemGroupedBackground).opacity(0),
-                    Color(uiColor: .secondarySystemGroupedBackground),
+                    theme.surfaceContainer.opacity(0),
+                    theme.surfaceContainer,
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -612,7 +623,7 @@ struct ReaderSettingsView: View {
                             { store.settings.aidoku.webtoonSidePadding },
                             { store.settings.aidoku.webtoonSidePadding = $0.rounded() }
                         ),
-                        in: 0...25,
+                        in: 0...50,
                         step: 1
                     )
                 }
@@ -926,12 +937,20 @@ struct AdvancedSettingsView: View {
         var lines = ["Tachidoku diagnostics",
                      "Version: \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")",
                      "Build: \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—")",
+                     "Device: \(UIDevice.current.model)",
+                     "iOS: \(ProcessInfo.processInfo.operatingSystemVersionString)",
                      "Extension runtime: \(ExtensionRuntime.shared.isBundled ? "Interpreter + embedded JVM" : "Interpreter")",
                      "Library titles: \(store.library.count)",
                      "History entries: \(store.history.count)",
-                     "Downloads: \(store.downloads.summary)"]
+                     "Downloads: \(store.downloads.summary)",
+                     "Installed extensions: \(store.hostInstalled.count) host, \(store.extensionStore.extensions.count) local",
+                     "Sources: \(store.sources.count) (\(store.scriptedSources.count) scripted)"]
         if let hostError = store.hostError { lines.append("Host error: \(hostError)") }
         if !store.scriptErrors.isEmpty { lines.append("Script errors: \(store.scriptErrors.joined(separator: "; "))") }
+        let entries = AppLog.exportText()
+        lines.append("")
+        lines.append("— App log (\(entries.isEmpty ? "empty" : "oldest first")) —")
+        lines.append(entries.isEmpty ? "(no entries)" : entries)
         return lines.joined(separator: "\n")
     }
 
@@ -947,6 +966,10 @@ struct AdvancedSettingsView: View {
                     LogsView(text: logsText)
                 } label: {
                     Label("Display Logs", systemImage: "doc.text.magnifyingglass")
+                }
+                Button("Clear Logs", role: .destructive) {
+                    AppLog.clear()
+                    note = "Logs cleared."
                 }
             }
 

@@ -8,6 +8,7 @@ import SwiftUI
 
 struct MangaDetailView: View {
     let manga: Manga
+    var transitionNamespace: Namespace.ID? = nil
 
     @Environment(AppStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -33,6 +34,7 @@ struct MangaDetailView: View {
     @State private var didLoadSeasons = false
     @State private var selectedSeason: Manga?
     @State private var showsSourceSettings = false
+    @State private var showsDownloads = false
     @State private var sourceWebsite: URL?
     @State private var confirmsRemoveLibrary = false
     /// Bumped for each load: a refresh started while an earlier answer was still on its way
@@ -112,11 +114,11 @@ struct MangaDetailView: View {
             VStack(alignment: .leading, spacing: 0) {
                 header
                 detailsNotice
-                    .padding(.horizontal, Space.edge)
+                    .padding(.horizontal, 20)
                     .padding(.bottom, 12)
                 if !shown.summary.isEmpty {
                     summary
-                        .padding(.horizontal, Space.edge)
+                        .padding(.horizontal, 20)
                         .padding(.bottom, 12)
                 }
                 tags
@@ -129,6 +131,9 @@ struct MangaDetailView: View {
             }
         }
         .background(theme.background)
+        .modifier(CoverZoomDestination(id: manga.id, namespace: transitionNamespace))
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: shown)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: isLoading)
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await reload() }
@@ -159,6 +164,11 @@ struct MangaDetailView: View {
                     categoriesButton
                     migrateButton
                     sourceSettingsButton
+                    if !isAnime {
+                        Button("Downloads", systemImage: "arrow.down.circle") {
+                            showsDownloads = true
+                        }
+                    }
                     if let sourceWebsite {
                         Button("Open source website", systemImage: "globe") {
                             browserURL = sourceWebsite
@@ -177,8 +187,9 @@ struct MangaDetailView: View {
                         }
                     }
                 } label: {
-                    Label("More", systemImage: "ellipsis.circle")
+                    Image(systemName: "ellipsis")
                 }
+                .accessibilityLabel("More")
             }
         }
         .task(id: shown.sourceID) {
@@ -195,7 +206,7 @@ struct MangaDetailView: View {
             await store.refreshTrackerLinks(for: shown)
         }
         .navigationDestination(item: $selectedSeason) { season in
-            MangaDetailView(manga: season)
+            MangaDetailView(manga: season, transitionNamespace: transitionNamespace)
         }
         .navigationDestination(item: $tagSearch) { search in
             TagSearchView(
@@ -222,6 +233,16 @@ struct MangaDetailView: View {
                     .ignoresSafeArea()
             }
         }
+        .sheet(isPresented: $showsDownloads) {
+            NavigationStack {
+                DownloadsView(mangaID: shown.id, mangaTitle: shown.title)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { showsDownloads = false }
+                        }
+                    }
+            }
+        }
         .fullScreenCover(item: $reading) { chapter in
             if isAnime {
                 AnimePlayerView(manga: shown, episode: chapter)
@@ -232,16 +253,22 @@ struct MangaDetailView: View {
     }
 
     private var header: some View {
-        HStack(alignment: .top, spacing: 12) {
-            MangaCover(manga: shown, source: source, cornerRadius: 5)
-                .frame(width: 114)
+        HStack(spacing: 12) {
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                MangaCover(manga: shown, source: source, cornerRadius: 5)
+                    .frame(width: 114, height: 171)
+                Spacer(minLength: 0)
+            }
 
             VStack(alignment: .leading, spacing: 0) {
+                Spacer(minLength: 0)
+
                 Text(shown.title)
                     .lineLimit(4)
                     .font(.system(.title2).weight(.semibold))
                     .foregroundStyle(.primary)
-                    .minimumScaleFactor(0.9)
+                    .minimumScaleFactor(0.75)
                     .multilineTextAlignment(.leading)
                     .padding(.bottom, 4)
 
@@ -251,25 +278,29 @@ struct MangaDetailView: View {
                         .foregroundStyle(.secondary)
                         .font(.callout)
                         .padding(.bottom, 6)
+                        .textSelection(.enabled)
                 }
 
                 labelsRow
-                    .padding(.bottom, 8)
 
                 headerButtons
+
+                Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(minHeight: 171, alignment: .top)
-        .padding(.top, 10)
-        .padding(.horizontal, Space.edge)
+        .frame(height: 174)
         .padding(.bottom, 14)
+        .padding(.horizontal, 20)
+        .padding(.top, 10)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: store.isInLibrary(shown))
     }
 
     @ViewBuilder
     private var labelsRow: some View {
         let sourceName = source?.name ?? ""
-        if shown.status != .unknown || isAnime || !sourceName.isEmpty {
+        let inLibrary = store.isInLibrary(shown)
+        if shown.status != .unknown || isAnime || (inLibrary && !sourceName.isEmpty) {
             HStack(spacing: 6) {
                 if shown.status != .unknown {
                     DetailLabelPill(text: shown.status.title)
@@ -277,13 +308,14 @@ struct MangaDetailView: View {
                 if isAnime {
                     DetailLabelPill(text: "Anime")
                 }
-                if !sourceName.isEmpty {
+                if inLibrary, !sourceName.isEmpty {
                     DetailLabelPill(
                         text: sourceName,
-                        background: Color(red: 0.25, green: 0.55, blue: 1).opacity(0.24)
+                        background: Color(red: 0.25, green: 0.55, blue: 1).opacity(0.3)
                     )
                 }
             }
+            .padding(.bottom, 8)
         }
     }
 
@@ -292,7 +324,7 @@ struct MangaDetailView: View {
     }
 
     private var headerButtons: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Button {
                 if store.isInLibrary(shown) {
                     confirmsRemoveLibrary = true
@@ -303,15 +335,16 @@ struct MangaDetailView: View {
             } label: {
                 Image(systemName: "bookmark.fill")
             }
-            .buttonStyle(DetailActionButtonStyle(selected: store.isInLibrary(shown), primary: theme.primary, onPrimary: theme.onPrimary))
+            .buttonStyle(DetailActionButtonStyle(selected: store.isInLibrary(shown), primary: theme.primary))
             .accessibilityLabel(store.isInLibrary(shown) ? "Remove from library" : "Add to library")
+            .sensoryFeedback(.selection, trigger: store.isInLibrary(shown))
 
             Button {
                 showsTrackers = true
             } label: {
                 Image(systemName: "clock.arrow.2.circlepath")
             }
-            .buttonStyle(DetailActionButtonStyle(selected: hasTrackerLink, primary: theme.primary, onPrimary: theme.onPrimary))
+            .buttonStyle(DetailActionButtonStyle(selected: hasTrackerLink, primary: theme.primary))
             .accessibilityLabel("Tracking")
 
             if let link = source?.webURL(for: shown) ?? sourceWebsite {
@@ -321,18 +354,8 @@ struct MangaDetailView: View {
                 } label: {
                     Image(systemName: "safari")
                 }
-                .buttonStyle(DetailActionButtonStyle(primary: theme.primary, onPrimary: theme.onPrimary))
+                .buttonStyle(DetailActionButtonStyle(primary: theme.primary))
                 .accessibilityLabel("Open in browser")
-            }
-
-            if !isAnime {
-                NavigationLink {
-                    DownloadsView(mangaID: shown.id, mangaTitle: shown.title)
-                } label: {
-                    Image(systemName: "arrow.down.circle")
-                }
-                .buttonStyle(DetailActionButtonStyle(primary: theme.primary, onPrimary: theme.onPrimary))
-                .accessibilityLabel("Downloads")
             }
         }
     }
@@ -353,20 +376,18 @@ struct MangaDetailView: View {
                         } label: {
                             Text(genre)
                                 .lineLimit(1)
-                                .foregroundStyle(.primary)
-                                .font(.subheadline)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 6)
-                                .background(theme.surfaceVariant)
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .foregroundStyle(.secondary)
+                                .font(.footnote)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 5)
+                                .background(Color(uiColor: .tertiarySystemFill))
+                                .clipShape(RoundedRectangle(cornerRadius: 100, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
                         .accessibilityLabel("Search \(genre)")
                     }
                 }
-                .padding(.horizontal, Space.edge)
+                .padding(.horizontal, 20)
             }
             .padding(.bottom, 16)
         }
@@ -403,63 +424,77 @@ struct MangaDetailView: View {
         }
     }
 
-    /// Four lines of summary with an inline "more" at the end of the cut text, as Aidoku
-    /// shows it, so the chapter list stays within reach.
+    /// Four lines of summary with a fading "more" at the end, as Aidoku shows it. Expanding
+    /// grows the description's frame so the tags and read button slide down with it.
     private var summary: some View {
         let media = summaryMedia
-        return VStack(alignment: .leading, spacing: 4) {
-            Text(media.text)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .lineLimit(showsFullSummary ? nil : 4)
-                .background(alignment: .topLeading) {
-                    measuredSummary(lineLimit: nil, key: FullSummaryHeightKey.self)
-                }
-                .background(alignment: .topLeading) {
-                    measuredSummary(lineLimit: 4, key: LimitedSummaryHeightKey.self)
-                }
-                .onPreferenceChange(FullSummaryHeightKey.self) { fullSummaryHeight = $0 }
-                .onPreferenceChange(LimitedSummaryHeightKey.self) { limitedSummaryHeight = $0 }
-                .overlay(alignment: .bottomTrailing) {
-                    if isSummaryLong, !showsFullSummary {
+        return VStack(alignment: .leading, spacing: 6) {
+            ZStack(alignment: .bottomTrailing) {
+                Text(media.text)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(0)
+                    .multilineTextAlignment(.leading)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(showsFullSummary ? nil : 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(alignment: .topLeading) {
+                        measuredSummary(text: media.text, lineLimit: nil, key: FullSummaryHeightKey.self)
+                    }
+                    .background(alignment: .topLeading) {
+                        measuredSummary(text: media.text, lineLimit: 4, key: LimitedSummaryHeightKey.self)
+                    }
+                    .frame(
+                        height: showsFullSummary
+                            ? (fullSummaryHeight > 0 ? fullSummaryHeight : nil)
+                            : (limitedSummaryHeight > 0 ? limitedSummaryHeight : nil),
+                        alignment: .top
+                    )
+                    .clipped()
+                    .onPreferenceChange(FullSummaryHeightKey.self) { fullSummaryHeight = $0 }
+                    .onPreferenceChange(LimitedSummaryHeightKey.self) { limitedSummaryHeight = $0 }
+
+                if isSummaryLong, !showsFullSummary {
+                    HStack(spacing: 0) {
+                        LinearGradient(
+                            colors: [theme.background.opacity(0), theme.background],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(width: 20, height: 18)
+
                         Button {
-                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
                                 showsFullSummary = true
                             }
                         } label: {
                             Text("more")
-                                .font(.callout.weight(.medium))
+                                .font(.system(size: 12))
                                 .foregroundStyle(.tint)
-                                .padding(.leading, 12)
+                                .padding(.vertical, 1)
                                 .background(theme.background)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Show full summary")
                     }
+                    .transition(.opacity)
                 }
-
-            if isSummaryLong, showsFullSummary {
-                Button("Less") {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                        showsFullSummary = false
-                    }
-                }
-                .font(.callout.weight(.medium))
-                .buttonStyle(PressedButtonStyle())
-                .foregroundStyle(.tint)
-                .accessibilityLabel("Show less of the summary")
             }
 
             if store.settings.aidoku.rendersImagesInDescriptions, !media.images.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         ForEach(media.images, id: \.absoluteString) { url in
-                            AsyncImage(url: url) { phase in
+                            AsyncImage(
+                                url: url,
+                                transaction: Transaction(animation: .easeInOut(duration: 0.25))
+                            ) { phase in
                                 if case .success(let image) = phase {
                                     image
                                         .resizable()
                                         .scaledToFill()
+                                        .transition(.opacity)
                                 } else {
                                     Color.secondary.opacity(0.12)
                                         .overlay { ProgressView().controlSize(.small) }
@@ -516,14 +551,16 @@ struct MangaDetailView: View {
         fullSummaryHeight > limitedSummaryHeight + 1
     }
 
-    /// An invisible copy of the summary at its full height or cut to three lines, so the two
+    /// An invisible copy of the summary at its full height or cut to four lines, so the two
     /// heights can be compared without guessing from the number of characters.
     private func measuredSummary<Key: PreferenceKey>(
+        text: String,
         lineLimit: Int?,
         key: Key.Type
     ) -> some View where Key.Value == CGFloat {
-        Text(summaryMedia.text)
-            .font(.callout)
+        Text(text)
+            .font(.subheadline)
+            .lineSpacing(0)
             .lineLimit(lineLimit)
             .fixedSize(horizontal: false, vertical: true)
             .hidden()
@@ -536,7 +573,8 @@ struct MangaDetailView: View {
     }
 
     private var readButton: some View {
-        Button {
+        let enabled = !(hasSeasons ? seasons.isEmpty : chapters.isEmpty)
+        return Button {
             if hasSeasons {
                 selectedSeason = nextSeason
             } else {
@@ -544,18 +582,18 @@ struct MangaDetailView: View {
             }
         } label: {
             Text(primaryTitle)
-                .font(.body.weight(.semibold))
                 .frame(maxWidth: .infinity)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.regular)
-        .buttonBorderShape(.roundedRectangle(radius: 10))
-        .disabled(hasSeasons ? seasons.isEmpty : chapters.isEmpty)
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
-        .padding(.horizontal, Space.edge)
-        .padding(.bottom, Space.section)
+        .buttonStyle(.plain)
+        .font(.system(size: 14, weight: .medium))
+        .padding(11)
+        .foregroundStyle(theme.onPrimary)
+        .background(theme.primary)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.bottom, 20)
+        .padding(.horizontal, 20)
+        .disabled(!enabled)
     }
 
     private var categoriesButton: some View {
@@ -691,9 +729,8 @@ struct MangaDetailView: View {
             .disabled(allRead)
         } label: {
             Image(systemName: "line.3.horizontal.decrease")
-                .font(.title3)
+                .font(.system(size: 21, weight: .regular))
                 .foregroundStyle(.tint)
-                .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(isAnime ? "Episode order and filter" : "Chapter order and filter")
@@ -714,7 +751,7 @@ struct MangaDetailView: View {
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Space.snug) {
                 Text(chapterHeaderTitle(visible))
-                    .font(.title3.weight(.bold))
+                    .font(.headline)
 
                 Spacer()
 
@@ -725,8 +762,8 @@ struct MangaDetailView: View {
                     chapterSettings
                 }
             }
-            .padding(.horizontal, Space.edge)
-            .padding(.bottom, 2)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 10)
 
             if let loadError {
                 VStack(alignment: .leading, spacing: 8) {
@@ -752,7 +789,7 @@ struct MangaDetailView: View {
                     .controlSize(.small)
                     .frame(minHeight: 44)
                 }
-                .padding(.horizontal, Space.edge)
+                .padding(.horizontal, 20)
                 .padding(.vertical, 12)
             }
 
@@ -760,19 +797,18 @@ struct MangaDetailView: View {
                 Text(isAnime ? "This source returned no episodes." : "This source returned no chapters.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, Space.edge)
+                    .padding(.horizontal, 20)
                     .padding(.vertical, 16)
             } else if !isLoading && visible.isEmpty {
                 Text(isAnime ? "No episode matches the filter." : "No chapter matches the filter.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, Space.edge)
+                    .padding(.horizontal, 20)
                     .padding(.vertical, 16)
             }
 
             if !visible.isEmpty {
-                Divider()
-                    .padding(.horizontal, Space.edge)
+                DetailListDivider()
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(visible) { chapter in
                         Button {
@@ -818,15 +854,13 @@ struct MangaDetailView: View {
                             .disabled(earlier.isEmpty)
                         }
 
-                        if chapter.id != visible.last?.id {
-                            Divider()
-                                .padding(.horizontal, Space.edge)
-                        }
+                        DetailListDivider()
                     }
                 }
+                Color.clear.frame(height: 28)
             } else if isLoading && chapters.isEmpty {
                 ChapterPlaceholders(count: 6)
-                    .padding(.horizontal, Space.edge)
+                    .padding(.horizontal, 20)
                     .padding(.top, 6)
             }
         }
@@ -836,7 +870,7 @@ struct MangaDetailView: View {
         if isLoading && chapters.isEmpty { return "Loading…" }
         let noun = isAnime ? "episode" : "chapter"
         switch visible.count {
-        case 0: return isAnime ? "No episodes" : "No chapters"
+        case 0: return isAnime ? "no episodes" : "no chapters"
         case 1: return "1 \(noun)"
         default: return "\(visible.count) \(noun)s"
         }
@@ -848,13 +882,17 @@ struct MangaDetailView: View {
             ? (isAnime ? "Episode \(chapter.numberText)" : "Chapter \(chapter.numberText)")
             : chapter.name
 
-        return HStack(spacing: 12) {
-            if isAnime, let preview = chapter.previewURL {
-                AsyncImage(url: preview) { phase in
+        return HStack(spacing: 8) {
+            if let preview = chapter.previewURL {
+                AsyncImage(
+                    url: preview,
+                    transaction: Transaction(animation: .easeInOut(duration: 0.25))
+                ) { phase in
                     if let image = phase.image {
                         image
                             .resizable()
                             .scaledToFill()
+                            .transition(.opacity)
                     } else {
                         Color.secondary.opacity(0.12)
                     }
@@ -867,12 +905,12 @@ struct MangaDetailView: View {
             VStack(alignment: .leading, spacing: 8 / 3) {
                 Text(title)
                     .foregroundStyle(isRead ? .secondary : .primary)
-                    .font(.body)
-                    .lineLimit(2)
+                    .font(.system(size: 16))
+                    .lineLimit(1)
 
                 Text(chapterSubtitle(chapter))
                     .foregroundStyle(.secondary)
-                    .font(.footnote)
+                    .font(.system(size: 14))
                     .lineLimit(1)
             }
 
@@ -891,7 +929,7 @@ struct MangaDetailView: View {
             }
         }
         .foregroundStyle(.primary)
-        .padding(.horizontal, Space.edge)
+        .padding(.horizontal, 20)
         .padding(.vertical, 22 / 3)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
@@ -908,11 +946,12 @@ struct MangaDetailView: View {
         case .failed(_):
             Image(systemName: "exclamationmark.circle.fill")
                 .imageScale(.small)
-                .foregroundStyle(.red)
+                .foregroundStyle(.orange)
                 .accessibilityLabel("Download failed")
         case .queued, .downloading:
             ProgressView()
                 .controlSize(.mini)
+                .frame(width: 13, height: 13)
                 .accessibilityLabel("Downloading")
         }
     }
@@ -953,7 +992,8 @@ struct MangaDetailView: View {
             isLoading: isLoading,
             isLoadingSeasons: isLoadingSeasons,
             error: seasonsError,
-            source: source
+            source: source,
+            transitionNamespace: transitionNamespace
         ) {
             guard let source else { return }
             didLoadSeasons = false

@@ -72,14 +72,19 @@ nonisolated final class ModuleRuntime: @unchecked Sendable {
     }
 
     private func plainCall<Result: Decodable>(_ method: String, _ params: [String: String], as type: Result.Type) async throws -> Result {
+        let started = Date()
+        let summary = AppLog.summary(params)
+        AppLog.debug(.module, "Module call \(method) started\(summary.isEmpty ? "" : " — \(summary)")")
         do {
             let paramsJSON = (try? JSONSerialization.data(withJSONObject: params))
                 .flatMap { String(bytes: $0, encoding: .utf8) } ?? "{}"
             let data = await send(method, paramsJSON)
-            return try Self.decode(Result.self, from: data)
+            let result = try Self.decode(Result.self, from: data)
+            AppLog.debug(.module, "Module call \(method) finished in \(AppLog.elapsed(since: started))\(summary.isEmpty ? "" : " — \(summary)")")
+            return result
         } catch {
             let message = AppLogMessage.withoutAddresses(error.localizedDescription)
-            AppLogger.plugin.error("A JavaScript extension's \(method, privacy: .public) failed: \(message, privacy: .public)")
+            AppLog.error(.module, "Module call \(method) failed after \(AppLog.elapsed(since: started)): \(message)\(summary.isEmpty ? "" : " — \(summary)")")
             throw error
         }
     }
@@ -97,14 +102,27 @@ nonisolated final class ModuleRuntime: @unchecked Sendable {
     /// Images load here rather than in JavaScript: the module only says where and with which headers.
     private func image<Result: Decodable>(method: String, params: [String: String], as type: Result.Type) async throws -> Result {
         let request: ImageRequest = try await plainCall(method, params, as: ImageRequest.self)
-        guard let url = URL(string: request.url) else { throw ExtensionRuntime.RuntimeError.invalidResponse(request.url) }
+        guard let url = URL(string: request.url) else {
+            AppLog.error(.module, "Image request returned a bad URL: \(request.url)")
+            throw ExtensionRuntime.RuntimeError.invalidResponse(request.url)
+        }
         var urlRequest = URLRequest(url: url)
         for (name, value) in request.headers ?? [:] { urlRequest.setValue(value, forHTTPHeaderField: name) }
-        let (data, response) = try await session.data(for: urlRequest)
+        let started = Date()
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: urlRequest)
+        } catch {
+            AppLog.error(.module, "Image download failed for \(url.host ?? url.absoluteString): \(error.localizedDescription)")
+            throw error
+        }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 200
         guard (200..<300).contains(status) else {
+            AppLog.warning(.module, "Image download for \(url.host ?? url.absoluteString) answered HTTP \(status) in \(AppLog.elapsed(since: started))")
             throw ExtensionRuntime.RuntimeError.host(message: String(localized: "The image didn't load (HTTP \(status))."), type: "IOException")
         }
+        AppLog.debug(.module, "Image downloaded from \(url.host ?? url.absoluteString) in \(AppLog.elapsed(since: started)) (\(data.count) bytes)")
         let destination: URL
         if let cachePath = params["cachePath"], !cachePath.isEmpty {
             // Straight to the cache file the reader asked for, the same way the extension host
@@ -171,10 +189,12 @@ nonisolated final class ModuleRuntime: @unchecked Sendable {
             calls[id] = continuation
             lock.unlock()
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + Self.callTimeout) { [weak self] in
+                AppLog.warning(.module, "Module call \(method) timed out after \(Int(Self.callTimeout)) s")
                 self?.finish(id, Self.failure("The extension took too long to answer.", type: "ModuleException"))
             }
             enqueue { [unowned self] in
                 guard let runtime = self.prepared()?.objectForKeyedSubscript("YomuModules"), !runtime.isUndefined else {
+                    AppLog.error(.module, "The JavaScript extension runtime didn't load for \(method).")
                     self.finish(id, Self.failure("The JavaScript runtime didn't load.", type: "ModuleException"))
                     return
                 }
@@ -184,6 +204,7 @@ nonisolated final class ModuleRuntime: @unchecked Sendable {
                 if let exception = self.context?.exception {
                     self.context?.exception = nil
                     let message = exception.toString() ?? "The extension failed to start."
+                    AppLog.error(.module, "Module \(method) threw: \(message)")
                     self.finish(id, Self.failure(message, type: "ModuleException"))
                 }
             }
@@ -228,18 +249,18 @@ nonisolated final class ModuleRuntime: @unchecked Sendable {
         guard let script = Bundle.main.url(forResource: "ModuleRuntime.js", withExtension: "txt"),
               let source = try? String(contentsOf: script, encoding: .utf8),
               let context = JSContext() else {
-            AppLogger.plugin.error("The JavaScript extension runtime isn't in this build.")
+            AppLog.error(.module, "The JavaScript extension runtime isn't in this build.")
             return nil
         }
         context.name = "Yomu modules"
         context.exceptionHandler = { _, exception in
             let text = exception?.toString() ?? "unknown"
-            AppLogger.plugin.error("JavaScript extension error: \(text, privacy: .public)")
+            AppLog.error(.module, "JavaScript extension error: \(text)")
         }
         if let native = makeNative(in: context) {
             context.setObject(native, forKeyedSubscript: "__yomu" as NSString)
         } else {
-            AppLogger.plugin.error("The JavaScript extension runtime's native bridge couldn't be made.")
+            AppLog.error(.module, "The JavaScript extension runtime's native bridge couldn't be made.")
         }
         context.evaluateScript(source, withSourceURL: script)
         // The exception handler has logged whatever went wrong while the runtime loaded; a
@@ -272,10 +293,10 @@ nonisolated final class ModuleRuntime: @unchecked Sendable {
         }
         let log: @convention(block) (String, String) -> Void = { level, text in
             let message = AppLogMessage.withoutAddresses(String(text.prefix(2000)))
-            if level == "error" {
-                AppLogger.plugin.error("Module: \(message, privacy: .public)")
-            } else {
-                AppLogger.plugin.debug("Module: \(message, privacy: .public)")
+            switch level.lowercased() {
+            case "error": AppLog.error(.module, "JS: \(message)")
+            case "warn", "warning": AppLog.warning(.module, "JS: \(message)")
+            default: AppLog.debug(.module, "JS: \(message)")
             }
         }
         let read: @convention(block) (String) -> String? = { [unowned self] path in
@@ -360,14 +381,19 @@ nonisolated final class ModuleRuntime: @unchecked Sendable {
 
     private func request(_ id: Int, _ json: String) {
         Task { [session] in
+            let started = Date()
             let answer: [String: Any]
+            var seenURL = ""
+            var seenMethod = "GET"
             do {
                 let options = try JSONDecoder().decode(RequestOptions.self, from: Data(json.utf8))
+                seenURL = options.url
+                seenMethod = (options.method ?? "GET").uppercased()
                 guard let url = URL(string: options.url) ?? URL(string: options.url.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? "") else {
                     throw URLError(.badURL)
                 }
                 var request = URLRequest(url: url)
-                request.httpMethod = (options.method ?? "GET").uppercased()
+                request.httpMethod = seenMethod
                 request.timeoutInterval = options.timeout ?? 60
                 for (name, value) in options.headers ?? [:] where name.lowercased() != "accept-encoding" {
                     request.setValue(value, forHTTPHeaderField: name)
@@ -389,6 +415,10 @@ nonisolated final class ModuleRuntime: @unchecked Sendable {
                 let server = (http?.value(forHTTPHeaderField: "Server") ?? "").lowercased()
                 let challenge = (status == 403 || status == 503) && server.contains("cloudflare")
                     && (text.contains("Just a moment") || text.contains("cf-chl") || text.contains("challenge-platform"))
+                AppLog.debug(.module, "HTTP \(seenMethod) \(seenURL) — \(status) in \(AppLog.elapsed(since: started)), \(data.count) bytes\(challenge ? " (Cloudflare challenge)" : "")")
+                if status >= 400, !challenge {
+                    AppLog.warning(.module, "HTTP \(seenMethod) \(seenURL) answered \(status)")
+                }
                 answer = [
                     "id": id,
                     "status": status,
@@ -401,6 +431,7 @@ nonisolated final class ModuleRuntime: @unchecked Sendable {
                 ]
                 self.remember(id, data)
             } catch {
+                AppLog.error(.module, "HTTP \(seenMethod) \(seenURL) failed: \(error.localizedDescription)")
                 answer = ["error": error.localizedDescription]
             }
             let json = (try? JSONSerialization.data(withJSONObject: answer)).flatMap { String(bytes: $0, encoding: .utf8) }
