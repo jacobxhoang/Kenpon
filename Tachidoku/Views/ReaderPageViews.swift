@@ -127,10 +127,13 @@ struct PagedSpreadView: View {
                     if canPan(in: geometry.size) {
                         PagePanGesture(
                             onChanged: { translation in
-                                applyPan(translation, in: geometry.size, ending: false)
+                                applyPan(translation, in: geometry.size)
                             },
-                            onEnded: { translation in
-                                applyPan(translation, in: geometry.size, ending: true)
+                            onEnded: { translation, velocity in
+                                endPan(translation, velocity: velocity, in: geometry.size)
+                            },
+                            onCancelled: { translation in
+                                cancelPan(translation, in: geometry.size)
                             }
                         )
                     }
@@ -368,18 +371,81 @@ struct PagedSpreadView: View {
         onZoom(initial > 1.01)
     }
 
-    private func applyPan(_ translation: CGSize, in size: CGSize, ending: Bool) {
+    private func applyPan(_ translation: CGSize, in size: CGSize) {
+        let maxX = max((zoom - 1) * size.width / 2, 0)
+        let maxY = max((zoom - 1) * size.height / 2, 0)
+        let proposedX = baseOffset.width + translation.width
+        let proposedY = baseOffset.height + translation.height
+        // Pulling past the image's left or right edge shows a gap the next page comes
+        // into; releasing far enough there turns the page.
+        let width: CGFloat
+        if proposedX > maxX {
+            width = maxX + min(proposedX - maxX, size.width)
+        } else if proposedX < -maxX {
+            width = -maxX - min(-maxX - proposedX, size.width)
+        } else {
+            width = proposedX
+        }
+        let height = min(max(proposedY, -maxY), maxY)
+        setPanOffset(CGSize(width: width, height: height), base: false)
+    }
+
+    private func endPan(_ translation: CGSize, velocity: CGPoint, in size: CGSize) {
+        let maxX = max((zoom - 1) * size.width / 2, 0)
         let proposed = CGSize(
             width: baseOffset.width + translation.width,
             height: baseOffset.height + translation.height
         )
+        let excess: CGFloat
+        if proposed.width > maxX {
+            excess = min(proposed.width - maxX, size.width)
+        } else if proposed.width < -maxX {
+            excess = -min(-maxX - proposed.width, size.width)
+        } else {
+            excess = 0
+        }
         let clamped = clamp(proposed, in: size, scale: zoom)
+        let threshold = max(56, min(size.width * 0.18, 120))
+        let flicked = abs(excess) > 24 && (excess > 0 ? velocity.x > 500 : velocity.x < -500)
+        guard abs(excess) >= threshold || flicked else {
+            snapPanBack(to: clamped)
+            return
+        }
+
+        setPanOffset(clamped, base: true)
+        if excess > 0 {
+            if reversed { onNextPage() } else { onPreviousPage() }
+        } else {
+            if reversed { onPreviousPage() } else { onNextPage() }
+        }
+    }
+
+    private func cancelPan(_ translation: CGSize, in size: CGSize) {
+        let proposed = CGSize(
+            width: baseOffset.width + translation.width,
+            height: baseOffset.height + translation.height
+        )
+        snapPanBack(to: clamp(proposed, in: size, scale: zoom))
+    }
+
+    private func setPanOffset(_ value: CGSize, base: Bool) {
         // Follow the finger without an in-flight animation pulling the page back.
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
         withTransaction(transaction) {
-            offset = clamped
-            if ending { baseOffset = clamped }
+            offset = value
+            if base { baseOffset = value }
+        }
+    }
+
+    private func snapPanBack(to value: CGSize) {
+        baseOffset = value
+        if reduceMotion {
+            offset = value
+        } else {
+            withAnimation(.easeOut(duration: 0.2)) {
+                offset = value
+            }
         }
     }
 
@@ -475,7 +541,8 @@ struct PagedSpreadView: View {
 /// or its translation: it tracks the finger point for point.
 private struct PagePanGesture: UIViewRepresentable {
     let onChanged: (CGSize) -> Void
-    let onEnded: (CGSize) -> Void
+    let onEnded: (CGSize, CGPoint) -> Void
+    let onCancelled: (CGSize) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -495,21 +562,27 @@ private struct PagePanGesture: UIViewRepresentable {
         recognizer.delaysTouchesBegan = false
         recognizer.delegate = context.coordinator
         view.addGestureRecognizer(recognizer)
-        context.coordinator.update(onChanged: onChanged, onEnded: onEnded)
+        context.coordinator.update(onChanged: onChanged, onEnded: onEnded, onCancelled: onCancelled)
         return view
     }
 
     func updateUIView(_ view: UIView, context: Context) {
-        context.coordinator.update(onChanged: onChanged, onEnded: onEnded)
+        context.coordinator.update(onChanged: onChanged, onEnded: onEnded, onCancelled: onCancelled)
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         private var onChanged: ((CGSize) -> Void)?
-        private var onEnded: ((CGSize) -> Void)?
+        private var onEnded: ((CGSize, CGPoint) -> Void)?
+        private var onCancelled: ((CGSize) -> Void)?
 
-        func update(onChanged: @escaping (CGSize) -> Void, onEnded: @escaping (CGSize) -> Void) {
+        func update(
+            onChanged: @escaping (CGSize) -> Void,
+            onEnded: @escaping (CGSize, CGPoint) -> Void,
+            onCancelled: @escaping (CGSize) -> Void
+        ) {
             self.onChanged = onChanged
             self.onEnded = onEnded
+            self.onCancelled = onCancelled
         }
 
         @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
@@ -519,8 +592,11 @@ private struct PagePanGesture: UIViewRepresentable {
             switch gesture.state {
             case .changed:
                 onChanged?(delta)
-            case .ended, .cancelled, .failed:
-                onEnded?(delta)
+            case .ended:
+                let velocity = gesture.velocity(in: view)
+                onEnded?(delta, CGPoint(x: velocity.x, y: velocity.y))
+            case .cancelled, .failed:
+                onCancelled?(delta)
             default:
                 break
             }

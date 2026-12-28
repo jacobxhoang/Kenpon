@@ -21,13 +21,18 @@ struct RuntimeHomeView: View {
 
     @State private var selfTest: [InterpreterSelfTest.Check] = []
     @State private var isTestingInterpreter = false
+    @State private var selfTestTask: Task<Void, Never>?
     @State private var packages: [PackageRuntime] = []
     @State private var isLoadingPackages = false
+    @State private var inspectedCount = 0
+    @State private var inspectionTotal = 0
+    @State private var inspectionTask: Task<Void, Never>?
     /// The host's own self-test: JavaScript, HTML, TLS, DNS and HTTPS, run on the JVM.
     /// The last answer this build gave is there from the first frame; this launch's replaces it.
     @State private var hostTest: [HostCheck] = RuntimeHomeView.cachedHostTest()
     @State private var hostError: String?
     @State private var isTestingHost = false
+    @State private var hostTestTask: Task<Void, Never>?
 
     var body: some View {
         List {
@@ -116,7 +121,9 @@ struct RuntimeHomeView: View {
                 if isLoadingPackages && packages.isEmpty {
                     HStack(spacing: Space.snug) {
                         ProgressView()
-                        Text("Reading the imported packages")
+                        Text(inspectionTotal > 0
+                             ? "Reading package 1 of \(inspectionTotal)"
+                             : "Reading the imported packages")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -149,6 +156,14 @@ struct RuntimeHomeView: View {
                             }
                         }
                     }
+                    if isLoadingPackages && inspectedCount < inspectionTotal {
+                        HStack(spacing: Space.snug) {
+                            ProgressView()
+                            Text("Reading package \(inspectedCount + 1) of \(inspectionTotal)")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
             } header: {
                 Text("Imported packages")
@@ -178,6 +193,11 @@ struct RuntimeHomeView: View {
         .task {
             if selfTest.isEmpty { run() }
         }
+        .onDisappear {
+            inspectionTask?.cancel()
+            selfTestTask?.cancel()
+            hostTestTask?.cancel()
+        }
     }
 
     private var passedCount: Int {
@@ -190,10 +210,18 @@ struct RuntimeHomeView: View {
         let items = store.extensionStore.extensions.map { item in
             (item: item, url: store.extensionStore.packageURL(for: item))
         }
+        inspectionTask?.cancel()
+        selfTestTask?.cancel()
+        packages = []
+        inspectedCount = 0
+        inspectionTotal = items.count
         isLoadingPackages = true
-        Task {
-            let inspected: [PackageRuntime] = await Task.detached(priority: .utility) {
-                items.map { entry in
+        inspectionTask = Task {
+            var inspected: [PackageRuntime] = []
+            inspected.reserveCapacity(items.count)
+            for entry in items {
+                if Task.isCancelled { return }
+                let result: PackageRuntime = await Task.detached(priority: .utility) {
                     do {
                         let report = try AndroidRuntime.inspect(
                             packageURL: entry.url,
@@ -207,17 +235,24 @@ struct RuntimeHomeView: View {
                             error: UserFacingError.message(for: error, fallback: "Couldn't inspect this package.")
                         )
                     }
+                }.value
+                if Task.isCancelled { return }
+                if let error = result.error {
+                    AppLog.warning(.runtime, "Couldn't inspect \(entry.item.displayName): \(error)")
                 }
-            }.value
-            packages = inspected
+                inspected.append(result)
+                packages = inspected
+                inspectedCount = inspected.count
+            }
             isLoadingPackages = false
         }
 
         isTestingInterpreter = true
-        Task {
+        selfTestTask = Task {
             let checks = await Task.detached(priority: .utility) {
-                InterpreterSelfTest.run()
+                AndroidRuntime.interpreterSelfTest()
             }.value
+            guard !Task.isCancelled else { return }
             selfTest = checks
             isTestingInterpreter = false
         }
@@ -260,7 +295,11 @@ struct RuntimeHomeView: View {
             switch self {
             case .text(let value): return value
             case .flag(let value): return value ? "yes" : "no"
-            case .number(let value): return value == value.rounded() ? String(Int(value)) : String(value)
+            case .number(let value):
+                if value.isFinite, value == value.rounded(), abs(value) < 9_000_000_000_000_000 {
+                    return String(Int(value))
+                }
+                return String(value)
             }
         }
 
@@ -276,10 +315,11 @@ struct RuntimeHomeView: View {
     private func runHostTest(refresh: Bool = false) {
         guard ExtensionRuntime.shared.isBundled else { return }
 
+        hostTestTask?.cancel()
         isTestingHost = true
         hostError = nil
 
-        Task {
+        hostTestTask = Task {
             do {
                 // The host runs these checks at startup and keeps the answer, so without a
                 // refresh this returns it at once; the call has a thread of its own so it never
@@ -290,15 +330,19 @@ struct RuntimeHomeView: View {
                     params,
                     priority: true
                 )
+                guard !Task.isCancelled else { return }
                 hostTest = result
                     .map { HostCheck(name: $0.key, value: $0.value.text, passed: $0.value.passed) }
                     .sorted { $0.name < $1.name }
             } catch {
-                hostTest = []
-                hostError = UserFacingError.message(
+                guard !Task.isCancelled else { return }
+                let message = UserFacingError.message(
                     for: error,
                     fallback: "The extension runtime self-test did not finish. Try again."
                 )
+                AppLog.warning(.runtime, "Runtime self-test failed: \(message)")
+                hostTest = []
+                hostError = message
             }
             isTestingHost = false
         }

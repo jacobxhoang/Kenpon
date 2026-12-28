@@ -23,7 +23,6 @@ struct AppearanceSettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
-    @State private var showsDefaultTabChooser = false
 
     /// The default tab choices offered: the last opened tab, then every tab shown.
     private var defaultOptions: [DefaultTab] {
@@ -163,17 +162,18 @@ struct AppearanceSettingsView: View {
                         Label("Customize Tabs", systemImage: "rectangle.3.group")
                     }
                 }
-                Button {
-                    showsDefaultTabChooser = true
+                Picker(selection: defaultTabBinding) {
+                    ForEach(defaultOptions) { option in
+                        Text(option.title).tag(option)
+                    }
                 } label: {
-                    LabeledContent {
-                        Text(store.settings.defaultTab.title)
-                    } label: {
-                        Label("Default Tab", systemImage: "rectangle.stack")
+                    Label {
+                        Text("Default Tab")
+                    } icon: {
+                        Image(systemName: "rectangle.stack")
+                            .foregroundStyle(theme.primary)
                     }
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.primary)
             }
             }
             .themedListRow()
@@ -183,22 +183,16 @@ struct AppearanceSettingsView: View {
         .navigationTitle("Appearance")
         .settingsForm()
         .onChange(of: store.settings) { store.save() }
-        .sheet(isPresented: $showsDefaultTabChooser) {
-            DefaultTabChooser(
-                options: defaultOptions,
-                selection: store.settings.defaultTab,
-                onSelect: { option in
-                    store.settings.defaultTab = option
-                    store.save()
-                    showsDefaultTabChooser = false
-                },
-                onCancel: { showsDefaultTabChooser = false }
-            )
-            .presentationDetents([.medium])
-            .presentationDragIndicator(.visible)
-            .presentationCornerRadius(28)
-            .presentationBackground(.regularMaterial)
-        }
+    }
+
+    private var defaultTabBinding: Binding<DefaultTab> {
+        Binding(
+            get: { store.settings.defaultTab },
+            set: { value in
+                store.settings.defaultTab = value
+                store.save()
+            }
+        )
     }
 
     private var appearanceMode: Binding<AppearanceMode> {

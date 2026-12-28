@@ -8,64 +8,6 @@
 
 import SwiftUI
 
-/// The tab picker as a dark rounded sheet with a radio mark on the chosen tab.
-struct DefaultTabChooser: View {
-    let options: [DefaultTab]
-    let selection: DefaultTab
-    let onSelect: (DefaultTab) -> Void
-    let onCancel: () -> Void
-
-    @Environment(\.appTheme) private var theme
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Text("Default Tab")
-                .font(.headline)
-                .padding(.top, 22)
-                .padding(.bottom, 8)
-
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(options) { option in
-                        Button {
-                            onSelect(option)
-                        } label: {
-                            HStack(spacing: 14) {
-                                Image(systemName: option == selection ? "largecircle.fill.circle" : "circle")
-                                    .font(.title3)
-                                    .foregroundStyle(option == selection ? theme.primary : Color.secondary)
-                                    .accessibilityHidden(true)
-                                Text(option.title)
-                                    .foregroundStyle(.primary)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 24)
-                            .padding(.vertical, 12)
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(option.title)
-                        .accessibilityValue(option == selection ? "Selected" : "")
-                        .accessibilityAddTraits(option == selection ? [.isSelected] : [])
-                    }
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            HStack {
-                Spacer()
-                Button("Cancel", action: onCancel)
-                    .font(.body.weight(.semibold))
-                    .frame(minWidth: 44, minHeight: 44)
-                    .padding(.trailing, 12)
-                    .padding(.bottom, 8)
-            }
-        }
-    }
-}
-
 // MARK: - Customize Tabs
 
 struct CustomizeTabsView: View {

@@ -478,7 +478,7 @@ extension VirtualMachine {
             guard case .classObject(let descriptor)? = vm.object(at: vm.handle(args, 0)) else {
                 throw InterpreterError.javaException("IllegalArgumentException: not a class")
             }
-            let length = min(max(Int(vm.int(args, 1)), 0), 16_000_000)
+            let requested = min(max(Int(vm.int(args, 1)), 0), 16_000_000)
             let element: String
             if descriptor.hasPrefix("[") || descriptor.hasPrefix("L") || descriptor.count == 1 {
                 element = descriptor
@@ -487,6 +487,7 @@ extension VirtualMachine {
             }
             let arrayDescriptor = "[" + element
             let width = HeapArray.wordsPerElement(of: arrayDescriptor)
+            let length = min(requested, 16_000_000 / max(width, 1))
             let totalWords = length * width
             let array = HeapArray(
                 typeDescriptor: arrayDescriptor,

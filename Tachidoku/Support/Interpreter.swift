@@ -1418,7 +1418,10 @@ final class VirtualMachine {
 
     /// The supertypes of the library classes the runtime models itself, so
     /// `is` and `as` answer for them the way the library's own classes do.
-    static var librarySupertypes: [String: [String]] = [
+    /// Guards the shared supertype table: every machine installs its stand-ins in its
+    /// initializer, and more than one machine can be built at the same time.
+    private static let librarySupertypesLock = NSLock()
+    nonisolated(unsafe) private static var librarySupertypesStorage: [String: [String]] = [
         "java.lang.Object": [],
         "java.lang.Enum": [],
         "eu.kanade.tachiyomi.source.model.SManga": ["java.io.Serializable"],
@@ -1584,6 +1587,16 @@ final class VirtualMachine {
         "okio.BufferedSource": ["okio.Source", "java.io.Closeable"],
         "okio.ByteString": ["java.io.Serializable", "java.lang.Comparable"],
     ]
+
+    static var librarySupertypes: [String: [String]] {
+        get { librarySupertypesLock.withLock { librarySupertypesStorage } }
+        set { librarySupertypesLock.withLock { librarySupertypesStorage = newValue } }
+        _modify {
+            librarySupertypesLock.lock()
+            defer { librarySupertypesLock.unlock() }
+            yield &librarySupertypesStorage
+        }
+    }
 
     private func isInstance(_ handle: UInt32, ofTypeAt index: Int) throws -> Bool {
         let typeDescriptor = try typeDescriptor(at: index)

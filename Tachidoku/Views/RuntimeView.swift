@@ -108,7 +108,7 @@ struct RuntimeView: View {
                 }
 
                 Section {
-                    ForEach(report.classes) { summary in
+                    ForEach(Array(report.classes.enumerated()), id: \.offset) { _, summary in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(summary.name)
                                 .font(.caption.monospaced())
@@ -142,14 +142,19 @@ struct RuntimeView: View {
             let url = store.extensionStore.packageURL(for: item)
             let sourceClass = item.sourceClasses.first
             do {
-                report = try await Task.detached(priority: .userInitiated) {
+                let inspected = try await Task.detached(priority: .userInitiated) {
                     try AndroidRuntime.inspect(packageURL: url, sourceClass: sourceClass)
                 }.value
+                guard !Task.isCancelled else { return }
+                report = inspected
             } catch {
-                errorMessage = UserFacingError.message(
+                guard !Task.isCancelled else { return }
+                let message = UserFacingError.message(
                     for: error,
                     fallback: "The self-test could not finish. Try again."
                 )
+                AppLog.warning(.runtime, "Couldn't inspect \(item.displayName): \(message)")
+                errorMessage = message
             }
         }
     }

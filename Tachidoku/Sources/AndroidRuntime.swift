@@ -67,6 +67,20 @@ struct RuntimeReport: Sendable {
 }
 
 enum AndroidRuntime {
+    private static let selfTestLock = NSLock()
+    private static var cachedSelfTest: [InterpreterSelfTest.Check]?
+
+    /// The interpreter self-test is the same program for every package; run it once and
+    /// share the answer instead of building a machine for it again on every inspection.
+    static func interpreterSelfTest() -> [InterpreterSelfTest.Check] {
+        selfTestLock.withLock {
+            if let cachedSelfTest { return cachedSelfTest }
+            let checks = InterpreterSelfTest.run()
+            cachedSelfTest = checks
+            return checks
+        }
+    }
+
     /// What the interpreter executes today, in plain terms.
     static let capabilities: [String] = [
         "Constants, moves, branches, switches and returns",
@@ -159,7 +173,7 @@ enum AndroidRuntime {
             instructionsImplemented: instructionsImplemented,
             methodsWithPayloads: methodsWithPayloads,
             classes: sorted,
-            selfTest: InterpreterSelfTest.run(),
+            selfTest: interpreterSelfTest(),
             sourceProbe: sourceClass.map { probeSource(packageURL: packageURL, sourceClass: $0) }
         )
     }

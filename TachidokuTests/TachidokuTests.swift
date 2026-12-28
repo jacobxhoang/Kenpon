@@ -1124,3 +1124,125 @@ struct RepositoryContentURLTests {
         #expect(ExtensionRepositories.contentURL(github) == github)
     }
 }
+
+/// Malformed packages and hostile values from extensions must be refused or bounded, never trap.
+struct RuntimeRobustnessTests {
+    @Test func malformedArchivesAndIndicesAreHandledSafely() {
+        let zipSamples: [Data] = [
+            Data(),
+            Data([0x50, 0x4B, 0x05, 0x06]),
+            Data(repeating: 0xFF, count: 128),
+            Data(repeating: 0, count: 4096),
+        ]
+        for sample in zipSamples {
+            _ = try? ZipArchive(data: sample)
+        }
+
+        // A 22-byte end record claiming 65535 central directory entries at offset zero.
+        var forgedEnd = [UInt8](repeating: 0, count: 22)
+        forgedEnd[0] = 0x50
+        forgedEnd[1] = 0x4B
+        forgedEnd[2] = 0x05
+        forgedEnd[3] = 0x06
+        forgedEnd[10] = 0xFF
+        forgedEnd[11] = 0xFF
+        _ = try? ZipArchive(data: Data(forgedEnd))
+
+        let xmlHeader: [UInt8] = [0x03, 0x00, 0x08, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0]
+        let xmlSamples = [
+            Data(),
+            Data(xmlHeader),
+            Data(xmlHeader + [UInt8](repeating: 0xFF, count: 128)),
+            Data([0x03, 0x00, 0x08, 0x00, 0x10, 0x00, 0x00, 0x00, 0x02, 0x01, 0xFF, 0xFF, 0xFF, 0x7F, 0x40, 0x00, 0x00, 0x00]),
+        ]
+        for sample in xmlSamples {
+            _ = try? BinaryXML.parse(sample)
+        }
+
+        #expect(throws: ProtobufError.self) {
+            _ = try ProtobufReader.fields(in: Data([0x80]))
+        }
+        #expect(throws: ProtobufError.self) {
+            _ = try ProtobufReader.fields(in: Data([0x0A, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F]))
+        }
+
+        let compressedSamples: [Data] = [
+            Data(),
+            Data([0x06]),
+            Data([0xFF]),
+            Data([0x01, 0x00, 0x00, 0xFF, 0xFF]),
+        ]
+        for sample in compressedSamples {
+            _ = try? Inflate.raw(sample)
+        }
+
+        let gzipSamples: [Data] = [
+            Data(),
+            Data([0x1F, 0x8B]),
+            Data([0x1F, 0x8B, 0x08, 0x00, 0, 0, 0, 0, 0, 0x03, 0x00, 0x00]),
+            Data([0x1F, 0x8B, 0x08, 0x04, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0x7F]),
+        ]
+        for sample in gzipSamples {
+            _ = try? Gzip.decompress(sample)
+        }
+    }
+
+    @Test func malformedDexFilesAreRejectedOrParsedSafely() throws {
+        let data = InterpreterSelfTest.makeDEX()
+        for length in [0, 1, 4, 8, 0x6F, 0x70, data.count / 2, data.count - 1] {
+            _ = try? DexFile(data: Data(data.prefix(max(length, 0))))
+        }
+
+        var corrupted = [UInt8](data)
+        if corrupted.count >= 0x70 {
+            for index in 0x38..<0x40 { corrupted[index] = 0xFF }
+            _ = try? DexFile(data: Data(corrupted))
+        }
+        let noise = Data((0..<512).map { UInt8(truncatingIfNeeded: $0 &* 73 &+ 19) })
+        _ = try? DexFile(data: noise)
+        #expect(throws: DexError.self) {
+            _ = try DexFile(data: Data())
+        }
+    }
+
+    @Test func machinesCanBeBuiltConcurrently() async {
+        let data = InterpreterSelfTest.makeDEX()
+        let allPassed = await withTaskGroup(of: Bool.self) { group in
+            for _ in 0..<8 {
+                group.addTask {
+                    do {
+                        let dex = try DexFile(data: data)
+                        let vm = VirtualMachine(dex: dex)
+                        let outcome = try vm.run(
+                            className: "test.Sample",
+                            methodName: "add",
+                            descriptor: "(II)I",
+                            arguments: [.int(2), .int(3)]
+                        )
+                        return outcome.text == "5"
+                    } catch {
+                        return false
+                    }
+                }
+            }
+            var all = true
+            for await passed in group { all = all && passed }
+            return all
+        }
+        #expect(allPassed)
+        let checks = AndroidRuntime.interpreterSelfTest()
+        #expect(!checks.isEmpty)
+        #expect(checks.filter { !$0.passed }.isEmpty)
+    }
+
+    @Test func unsafeConversionsSaturateInsteadOfTrapping() {
+        #expect(javaInt64(Double.nan) == 0)
+        #expect(javaInt64(Double.infinity) == .max)
+        #expect(javaInt64(-Double.infinity) == .min)
+        #expect(javaInt64(1e30) == .max)
+        #expect(javaInt32(-1e30) == .min)
+        #expect(ReadingTime.formatted(.nan) == "0 s")
+        #expect(ReadingTime.formatted(.infinity) == "0 s")
+        #expect(ReadingTime.formatted(1e30) == ReadingTime.formatted(1_000_000_000_000))
+    }
+}
