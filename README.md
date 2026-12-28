@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="Tachidoku/Assets.xcassets/AppIcon.appiconset/AppIcon.svg" width="144" alt="Kenpon app icon">
+<img src="Tachidoku/Assets.xcassets/AppIcon.appiconset/AppIcon.png" width="144" alt="Kenpon app icon">
 
 # Kenpon
 
