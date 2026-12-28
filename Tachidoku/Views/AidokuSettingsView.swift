@@ -1074,6 +1074,19 @@ struct AboutSettingsView: View {
                 LabeledContent("Version", value: bundleValue("CFBundleShortVersionString"))
                 LabeledContent("Build", value: bundleValue("CFBundleVersion"))
             }
+
+            Section("Legal") {
+                NavigationLink {
+                    PrivacyPolicyView()
+                } label: {
+                    Label("Privacy Policy", systemImage: "hand.raised")
+                }
+                NavigationLink {
+                    OpenSourceLicensesView()
+                } label: {
+                    Label("Open Source Licenses", systemImage: "doc.text")
+                }
+            }
             }
             .themedListRow()
         }

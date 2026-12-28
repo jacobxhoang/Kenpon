@@ -428,9 +428,10 @@ struct MangaDetailView: View {
     /// grows the description's frame so the tags and read button slide down with it.
     private var summary: some View {
         let media = summaryMedia
+        let summaryText = attributedSummary(media.text)
         return VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .bottomTrailing) {
-                Text(media.text)
+                Text(summaryText)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineSpacing(0)
@@ -440,10 +441,10 @@ struct MangaDetailView: View {
                     .lineLimit(showsFullSummary ? nil : 4)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(alignment: .topLeading) {
-                        measuredSummary(text: media.text, lineLimit: nil, key: FullSummaryHeightKey.self)
+                        measuredSummary(text: summaryText, lineLimit: nil, key: FullSummaryHeightKey.self)
                     }
                     .background(alignment: .topLeading) {
-                        measuredSummary(text: media.text, lineLimit: 4, key: LimitedSummaryHeightKey.self)
+                        measuredSummary(text: summaryText, lineLimit: 4, key: LimitedSummaryHeightKey.self)
                     }
                     .frame(
                         height: showsFullSummary
@@ -454,6 +455,13 @@ struct MangaDetailView: View {
                     .clipped()
                     .onPreferenceChange(FullSummaryHeightKey.self) { fullSummaryHeight = $0 }
                     .onPreferenceChange(LimitedSummaryHeightKey.self) { limitedSummaryHeight = $0 }
+                    .environment(\.openURL, OpenURLAction { url in
+                        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+                            return .systemAction
+                        }
+                        InAppBrowser.open(url)
+                        return .handled
+                    })
 
                 if isSummaryLong, !showsFullSummary {
                     HStack(spacing: 0) {
@@ -551,10 +559,27 @@ struct MangaDetailView: View {
         fullSummaryHeight > limitedSummaryHeight + 1
     }
 
+    /// Summary text with its Markdown links and emphasis turned into styled text, keeping the
+    /// source's line breaks. Link runs take the theme's accent colour so they read as links.
+    private func attributedSummary(_ text: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace,
+            failurePolicy: .returnPartiallyParsedIfPossible
+        )
+        var attributed = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        let linkRanges = attributed.runs.compactMap { run in
+            run.link == nil ? nil : run.range
+        }
+        for range in linkRanges {
+            attributed[range].foregroundColor = theme.primary
+        }
+        return attributed
+    }
+
     /// An invisible copy of the summary at its full height or cut to four lines, so the two
     /// heights can be compared without guessing from the number of characters.
     private func measuredSummary<Key: PreferenceKey>(
-        text: String,
+        text: AttributedString,
         lineLimit: Int?,
         key: Key.Type
     ) -> some View where Key.Value == CGFloat {
