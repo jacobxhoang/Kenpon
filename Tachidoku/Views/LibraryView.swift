@@ -219,7 +219,11 @@ struct LibraryView: View {
                 BrowseView(showsCloseButton: true)
             }
             .navigationTitle(isSelecting ? "\(selection.count) selected" : (section == .updates && !showsSectionPicker ? "Updates" : "Library"))
-            .searchable(text: $query, prompt: section == .updates && !showsSectionPicker ? "Search updates" : "Search library")
+            .searchable(
+                text: $query,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: section == .updates && !showsSectionPicker ? "Search updates" : "Search library"
+            )
             .toolbar {
                 if isSelecting {
                     ToolbarItem(placement: .topBarLeading) {
