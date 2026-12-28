@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="Tachidoku/Assets.xcassets/AppIcon.appiconset/AppIcon.png" width="144" alt="Tachidoku app icon">
+<img src="Tachidoku/Assets.xcassets/AppIcon.appiconset/AppIcon.svg" width="144" alt="Kenpon app icon">
 
-# Tachidoku
+# Kenpon
 
 **Manga, read your way.**
 
@@ -22,7 +22,7 @@ and Aniyomi extensions on device — no server required.
 
 ## Overview
 
-Tachidoku turns Mihon/Tachiyomi manga extensions and Aniyomi anime extensions into a native
+Kenpon turns Mihon/Tachiyomi manga extensions and Aniyomi anime extensions into a native
 iOS experience. Extension repositories, installed packages, library state, downloads, caches
 and account tokens all stay on the device; there is no backend, no account and no third-party
 Swift package dependency.
@@ -110,7 +110,7 @@ It focuses on:
 
 ## How it works
 
-Tachidoku speaks the source model Mihon and Aniyomi extensions use. A source lists popular
+Kenpon speaks the source model Mihon and Aniyomi extensions use. A source lists popular
 and latest titles, searches with filters, loads details and chapter or episode lists, and
 resolves page images or video streams. Four execution paths share that model:
 

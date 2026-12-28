@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <rect width="1024" height="1024" fill="#FFFFFF"/>
+  <defs>
+    <path id="p" d="M 438 202 L 534 186 L 534 330 L 438 330 Z M 222 300 L 772 272 L 776 360 L 208 390 Z M 442 280 L 540 272 L 542 806 L 448 824 Z M 506 346 L 474 436 L 432 514 L 382 592 L 330 660 L 270 704 L 206 644 L 240 618 L 284 566 L 326 504 L 364 430 L 398 346 Z M 618 346 C 690 468 772 556 840 622 L 766 702 C 680 620 606 500 548 350 Z M 346 610 L 692 594 L 700 676 L 326 694 Z"/>
+    <g id="a1"><use xlink:href="#p"/><use xlink:href="#p" transform="translate(1.1667 1.2083)"/></g>
+    <g id="a2"><use xlink:href="#a1"/><use xlink:href="#a1" transform="translate(2.3333 2.4167)"/></g>
+    <g id="a3"><use xlink:href="#a2"/><use xlink:href="#a2" transform="translate(4.6667 4.8333)"/></g>
+    <g id="a4"><use xlink:href="#a3"/><use xlink:href="#a3" transform="translate(9.3333 9.6667)"/></g>
+    <g id="a5"><use xlink:href="#a4"/><use xlink:href="#a4" transform="translate(18.6667 19.3333)"/></g>
+  </defs>
+  <g fill="#000">
+    <use xlink:href="#a5"/>
+    <use xlink:href="#a4" transform="translate(37.3333 38.6667)"/>
+  </g>
+  <use xlink:href="#p" fill="#0A7CFF"/>
+</svg>

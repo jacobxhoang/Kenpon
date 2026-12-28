@@ -1,6 +1,6 @@
 //
 //  AboutLegalViews.swift
-//  Tachidoku
+//  Kenpon
 //
 //  The Privacy Policy and Open Source Licenses pages opened from About.
 //
@@ -16,13 +16,13 @@ struct PrivacyPolicyView: View {
         (
             "What stays on your device",
             [
-                "Your library, reading progress, history, bookmarks, categories, settings, downloaded chapters, backups, cached images and extension data are stored on your device. Tachidoku has no account and no server operated by the developer."
+                "Your library, reading progress, history, bookmarks, categories, settings, downloaded chapters, backups, cached images and extension data are stored on your device. Kenpon has no account and no server operated by the developer."
             ]
         ),
         (
             "Network connections",
             [
-                "Tachidoku connects to the sources, extension repositories and media servers you add to load catalogues, covers, pages, chapters and updates. Like any website request, those servers see your IP address and what was requested, and their own privacy policies apply.",
+                "Kenpon connects to the sources, extension repositories and media servers you add to load catalogues, covers, pages, chapters and updates. Like any website request, those servers see your IP address and what was requested, and their own privacy policies apply.",
                 "Images and video are loaded directly from the source or media server you choose. Pages opened for bot checks are shown in the app's browser, and cookies are stored on your device.",
                 "Extension repositories are contacted when you add a repository or check for extension updates."
             ]
@@ -30,13 +30,13 @@ struct PrivacyPolicyView: View {
         (
             "Tracking services",
             [
-                "If you link a MyAnimeList or AniList account, Tachidoku sends your sign-in requests, progress and scores directly to that service. Sign-in tokens are stored on your device and are removed when you unlink the service or delete the app."
+                "If you link a MyAnimeList or AniList account, Kenpon sends your sign-in requests, progress and scores directly to that service. Sign-in tokens are stored on your device and are removed when you unlink the service or delete the app."
             ]
         ),
         (
             "Face ID and passcode",
             [
-                "When Library or History is locked, iOS asks for Face ID or your passcode through LocalAuthentication. Face ID data stays on your device and is handled by iOS; Tachidoku only receives whether authentication succeeded."
+                "When Library or History is locked, iOS asks for Face ID or your passcode through LocalAuthentication. Face ID data stays on your device and is handled by iOS; Kenpon only receives whether authentication succeeded."
             ]
         ),
         (
@@ -47,15 +47,15 @@ struct PrivacyPolicyView: View {
             ]
         ),
         (
-            "What Tachidoku does not do",
+            "What Kenpon does not do",
             [
-                "Tachidoku has no advertising, analytics or crash-reporting SDKs, and no cross-app or cross-site tracking. Nothing is sold or sent to the developer."
+                "Kenpon has no advertising, analytics or crash-reporting SDKs, and no cross-app or cross-site tracking. Nothing is sold or sent to the developer."
             ]
         ),
         (
             "Changes to this policy",
             [
-                "This policy is updated as Tachidoku changes; the current version is always available on this screen."
+                "This policy is updated as Kenpon changes; the current version is always available on this screen."
             ]
         )
     ]
@@ -63,7 +63,7 @@ struct PrivacyPolicyView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                Text("Tachidoku is made to keep your reading private. Most of what the app knows stays on your device.")
+                Text("Kenpon is made to keep your reading private. Most of what the app knows stays on your device.")
                     .font(.callout)
                     .foregroundStyle(theme.onSurfaceVariant)
 

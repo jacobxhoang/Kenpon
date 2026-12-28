@@ -243,7 +243,7 @@ struct BackupView: View {
     private var filename: String {
         let trimmed = backupName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            return "Tachidoku " + Self.filenameDate.string(from: Date())
+            return "Kenpon " + Self.filenameDate.string(from: Date())
         }
         let safe = trimmed
             .replacingOccurrences(of: "/", with: "-")

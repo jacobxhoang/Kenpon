@@ -110,7 +110,7 @@ final class AppStore {
 
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
-        AppLog.info(.app, "Tachidoku \(version) (\(build)) started on \(ProcessInfo.processInfo.operatingSystemVersionString)")
+        AppLog.info(.app, "Kenpon \(version) (\(build)) started on \(ProcessInfo.processInfo.operatingSystemVersionString)")
 
         downloads.sourceLookup = { [weak self] id in self?.source(id: id) }
         reloadScriptedSources()
@@ -1827,7 +1827,7 @@ final class AppStore {
     /// A backup file: the library, where each title was left, the chapters read, the settings
     /// and the history. Files written under the app's old name still restore.
     struct Backup: Codable {
-        var format = "Tachidoku backup"
+        var format = "Kenpon backup"
         var version = 1
         var exported = Date()
         var library: [LibraryEntry] = []
@@ -1848,7 +1848,7 @@ final class AppStore {
         case notABackup
 
         var errorDescription: String? {
-            "That file is not a Tachidoku backup."
+            "That file is not a Kenpon backup."
         }
     }
 
@@ -1956,7 +1956,7 @@ final class AppStore {
         if !settings.aidoku.autoBackupSettings { snapshot.settings = Settings() }
 
         let directory = automaticBackupDirectory
-        let url = directory.appendingPathComponent("Tachidoku auto \(Int(now.timeIntervalSince1970)).json")
+        let url = directory.appendingPathComponent("Kenpon auto \(Int(now.timeIntervalSince1970)).json")
         let backups = await Task.detached(priority: .utility) { () -> [AutomaticBackup]? in
             guard let data = try? Self.encoder.encode(snapshot) else {
                 AppLog.error(.backup, "An automatic backup could not be encoded")
@@ -2019,11 +2019,11 @@ final class AppStore {
     @MainActor
     func restore(from data: Data) throws {
         // Backups written under the app's old name restore too.
-        let formats: Set<String> = ["Tachidoku backup", "Yomu backup", "MangaShelf backup"]
+        let formats: Set<String> = ["Kenpon backup", "Tachidoku backup", "Yomu backup", "MangaShelf backup"]
         guard let backup = try? Self.decoder.decode(Backup.self, from: data),
               formats.contains(backup.format)
         else {
-            AppLog.error(.backup, "The selected file is not a Tachidoku backup")
+            AppLog.error(.backup, "The selected file is not a Kenpon backup")
             throw BackupError.notABackup
         }
         apply(backup)
@@ -2033,12 +2033,12 @@ final class AppStore {
     /// large file does not pause the screen while it is read.
     @MainActor
     func restoreFromBackupData(_ data: Data) async throws {
-        let formats: Set<String> = ["Tachidoku backup", "Yomu backup", "MangaShelf backup"]
+        let formats: Set<String> = ["Kenpon backup", "Tachidoku backup", "Yomu backup", "MangaShelf backup"]
         let backup = try await Task.detached(priority: .userInitiated) { () throws -> Backup in
             guard let backup = try? Self.decoder.decode(Backup.self, from: data),
                   formats.contains(backup.format)
             else {
-                AppLog.error(.backup, "The selected file is not a Tachidoku backup")
+                AppLog.error(.backup, "The selected file is not a Kenpon backup")
                 throw BackupError.notABackup
             }
             return backup

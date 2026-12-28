@@ -136,15 +136,15 @@ object HostApi {
         val pkg = p?.stringOrNull("package")
             ?: runCatching { p?.source()?.packageName }.getOrNull()
         val ext = pkg?.let { ExtensionRegistry.installedOrNull(it) }
-            ?: return "The extension needs something this version of Tachidoku doesn't have ($what)."
+            ?: return "The extension needs something this version of Kenpon doesn't have ($what)."
         val tested = if (ext.kind == ExtensionKind.ANIME) ExtensionRegistry.ANIME_LIB_VERSIONS else ExtensionRegistry.MANGA_LIB_VERSIONS
         fun Double.shown() = toString().removeSuffix(".0")
         return if (ExtensionRegistry.untested(ext.kind, ext.libVersion)) {
-            "${ext.name} is built for extension-lib ${ext.libVersion.shown()}, and Tachidoku knows " +
+            "${ext.name} is built for extension-lib ${ext.libVersion.shown()}, and Kenpon knows " +
                 "${tested.start.shown()} to ${tested.endInclusive.shown()}. " +
-                "It needs something Tachidoku doesn't have yet ($what)."
+                "It needs something Kenpon doesn't have yet ($what)."
         } else {
-            "${ext.name} needs something Tachidoku doesn't have yet ($what)."
+            "${ext.name} needs something Kenpon doesn't have yet ($what)."
         }
     }
 

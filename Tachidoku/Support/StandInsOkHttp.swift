@@ -17,7 +17,7 @@ import Foundation
 let browserUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
 /// The app's own agent, for the hosts that want a client rather than a browser.
-let defaultUserAgent = "Tachidoku/1.3 (Mihon extension host)"
+let defaultUserAgent = "Kenpon/1.3 (Mihon extension host)"
 
 /// Follows a redirect with the cookies the redirect response set, as OkHttp's
 /// cookie jar does: a session cookie set on a 302 is sent on the request after it.

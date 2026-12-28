@@ -930,7 +930,7 @@ struct AdvancedSettingsView: View {
     }
 
     private var logsText: String {
-        var lines = ["Tachidoku diagnostics",
+        var lines = ["Kenpon diagnostics",
                      "Version: \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")",
                      "Build: \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—")",
                      "Device: \(UIDevice.current.model)",
@@ -1063,7 +1063,7 @@ struct AboutSettingsView: View {
         Form {
             Group {
             Section("About") {
-                LabeledContent("App", value: "Tachidoku")
+                LabeledContent("App", value: bundleValue("CFBundleDisplayName"))
                 LabeledContent("Version", value: bundleValue("CFBundleShortVersionString"))
                 LabeledContent("Build", value: bundleValue("CFBundleVersion"))
             }

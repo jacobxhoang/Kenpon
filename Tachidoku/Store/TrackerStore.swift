@@ -711,7 +711,7 @@ final class TrackerStore {
             do {
                 return try JSONDecoder().decode(TrackerTokenResponse.self, from: data)
             } catch {
-                throw TrackerError.message("\(service.title) sent a sign-in answer Tachidoku could not read.")
+                throw TrackerError.message("\(service.title) sent a sign-in answer Kenpon could not read.")
             }
         } catch {
             AppLog.error(.tracker, "\(service.title) sign-in request failed: \(error.localizedDescription)")
@@ -768,8 +768,8 @@ final class TrackerStore {
             AppLog.warning(.tracker, "\(service.title): \(error.localizedDescription)")
             throw error
         } catch {
-            AppLog.warning(.tracker, "\(service.title) sent an answer Tachidoku could not read: \(error.localizedDescription)")
-            throw TrackerError.message("\(service.title) sent an answer Tachidoku could not read.")
+            AppLog.warning(.tracker, "\(service.title) sent an answer Kenpon could not read: \(error.localizedDescription)")
+            throw TrackerError.message("\(service.title) sent an answer Kenpon could not read.")
         }
     }
 
@@ -865,7 +865,7 @@ final class TrackerStore {
             throw TrackerError.message(error.message)
         }
         guard let payload = envelope.data else {
-            throw TrackerError.message("AniList sent an answer Tachidoku could not read.")
+            throw TrackerError.message("AniList sent an answer Kenpon could not read.")
         }
         return payload
     }
