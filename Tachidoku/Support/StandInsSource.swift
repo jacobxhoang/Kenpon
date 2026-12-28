@@ -788,7 +788,7 @@ extension VirtualMachine {
             let chapter = try vm.chapter(args, 0, "SChapter.getNumber")
             if chapter.number != 0 { return .object(chapter.number) }
             guard chapter.chapterNumber.isFinite, chapter.chapterNumber >= 0 else { return .object(0) }
-            let text = chapter.chapterNumber == chapter.chapterNumber.rounded()
+            let text = chapter.chapterNumber == chapter.chapterNumber.rounded() && chapter.chapterNumber < 9_000_000_000_000_000
                 ? String(Int(chapter.chapterNumber))
                 : String(chapter.chapterNumber)
             return .object(vm.stringHandle(text))

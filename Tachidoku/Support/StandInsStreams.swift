@@ -568,7 +568,9 @@ extension VirtualMachine {
                 let per = array.wordsPerElement
                 values = (0..<array.count).map { index in
                     let position = index * per
-                    let bits = UInt64(array.words[position]) | UInt64(array.words[position + 1]) << 32
+                    let low = position < array.words.count ? array.words[position] : 0
+                    let high = position + 1 < array.words.count ? array.words[position + 1] : 0
+                    let bits = UInt64(low) | UInt64(high) << 32
                     return Int64(bitPattern: bits)
                 }
             }
@@ -580,7 +582,9 @@ extension VirtualMachine {
                 let per = array.wordsPerElement
                 values = (0..<array.count).map { index in
                     let position = index * per
-                    let bits = UInt64(array.words[position]) | UInt64(array.words[position + 1]) << 32
+                    let low = position < array.words.count ? array.words[position] : 0
+                    let high = position + 1 < array.words.count ? array.words[position + 1] : 0
+                    let bits = UInt64(low) | UInt64(high) << 32
                     return Double(bitPattern: bits)
                 }
             }
@@ -604,13 +608,21 @@ extension VirtualMachine {
             return .object(vm.allocateForeign(intStream, NativeIntStream(values)))
         }
         register("\(intStream).range(II)\(intStream);") { vm, args in
-            let start = vm.int(args, 0), end = vm.int(args, 1)
-            let values = start < end ? Array(start..<end) : []
+            let start = Int(vm.int(args, 0)), end = Int(vm.int(args, 1))
+            let count = start < end ? end - start : 0
+            guard count <= 4_000_000 else {
+                throw InterpreterError.javaException("OutOfMemoryError: range is too large")
+            }
+            let values: [Int32] = start < end ? (start..<end).map { Int32(truncatingIfNeeded: $0) } : []
             return .object(vm.allocateForeign(intStream, NativeIntStream(values)))
         }
         register("\(intStream).rangeClosed(II)\(intStream);") { vm, args in
-            let start = vm.int(args, 0), end = vm.int(args, 1)
-            let values = start <= end ? Array(start...end) : []
+            let start = Int(vm.int(args, 0)), end = Int(vm.int(args, 1))
+            let count = start <= end ? end - start + 1 : 0
+            guard count <= 4_000_000 else {
+                throw InterpreterError.javaException("OutOfMemoryError: range is too large")
+            }
+            let values: [Int32] = start <= end ? (start...end).map { Int32(truncatingIfNeeded: $0) } : []
             return .object(vm.allocateForeign(intStream, NativeIntStream(values)))
         }
         register("\(intStream).concat(\(intStream)\(intStream))\(intStream);") { vm, args in
@@ -739,7 +751,9 @@ extension VirtualMachine {
                 let per = array.wordsPerElement
                 values = (0..<array.count).map { index in
                     let position = index * per
-                    return Int64(bitPattern: UInt64(array.words[position]) | UInt64(array.words[position + 1]) << 32)
+                    let low = position < array.words.count ? array.words[position] : 0
+                    let high = position + 1 < array.words.count ? array.words[position + 1] : 0
+                    return Int64(bitPattern: UInt64(low) | UInt64(high) << 32)
                 }
             }
             return .object(vm.allocateForeign(longStream, NativeLongStream(values)))
@@ -791,7 +805,9 @@ extension VirtualMachine {
                 let per = array.wordsPerElement
                 values = (0..<array.count).map { index in
                     let position = index * per
-                    let bits = UInt64(array.words[position]) | UInt64(array.words[position + 1]) << 32
+                    let low = position < array.words.count ? array.words[position] : 0
+                    let high = position + 1 < array.words.count ? array.words[position + 1] : 0
+                    let bits = UInt64(low) | UInt64(high) << 32
                     return Double(bitPattern: bits)
                 }
             }

@@ -226,6 +226,9 @@ extension VirtualMachine {
         }
         register("\(owner).generateSeed(I)[B") { vm, args in
             let count = max(Int(vm.int(args, 1)), 0)
+            guard count <= 16_000_000 else {
+                throw InterpreterError.javaException("OutOfMemoryError: requested seed is too large")
+            }
             let random = vm.random(at: vm.handle(args, 0))
             let bytes = (0..<count).map { _ in UInt8(random.next() & 0xFF) }
             return .object(vm.byteArray(Data(bytes)))
@@ -475,7 +478,7 @@ extension VirtualMachine {
             guard case .classObject(let descriptor)? = vm.object(at: vm.handle(args, 0)) else {
                 throw InterpreterError.javaException("IllegalArgumentException: not a class")
             }
-            let length = max(Int(vm.int(args, 1)), 0)
+            let length = min(max(Int(vm.int(args, 1)), 0), 16_000_000)
             let element: String
             if descriptor.hasPrefix("[") || descriptor.hasPrefix("L") || descriptor.count == 1 {
                 element = descriptor
@@ -484,9 +487,10 @@ extension VirtualMachine {
             }
             let arrayDescriptor = "[" + element
             let width = HeapArray.wordsPerElement(of: arrayDescriptor)
+            let totalWords = length * width
             let array = HeapArray(
                 typeDescriptor: arrayDescriptor,
-                words: [UInt32](repeating: 0, count: length * width)
+                words: [UInt32](repeating: 0, count: totalWords)
             )
             return .object(vm.allocate(.array(array)))
         }
@@ -506,11 +510,13 @@ extension VirtualMachine {
             case "[S": return .object(vm.boxedInt(Int32(Int16(truncatingIfNeeded: array.words[position]))))
             case "[I": return .object(vm.boxedInt(Int32(bitPattern: array.words[position])))
             case "[J":
-                let bits = UInt64(array.words[position]) | UInt64(array.words[position + 1]) << 32
+                let high = position + 1 < array.words.count ? array.words[position + 1] : 0
+                let bits = UInt64(array.words[position]) | UInt64(high) << 32
                 return .object(vm.boxedLong(Int64(bitPattern: bits)))
             case "[F": return .object(vm.boxedFloat(Float(bitPattern: array.words[position])))
             case "[D":
-                let bits = UInt64(array.words[position]) | UInt64(array.words[position + 1]) << 32
+                let high = position + 1 < array.words.count ? array.words[position + 1] : 0
+                let bits = UInt64(array.words[position]) | UInt64(high) << 32
                 return .object(vm.boxedDouble(Double(bitPattern: bits)))
             default: return .object(array.words[position])
             }

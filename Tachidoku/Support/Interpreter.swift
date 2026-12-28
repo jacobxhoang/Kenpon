@@ -457,6 +457,10 @@ final class VirtualMachine {
     private let dex: DexFile
     private let budget: Int
     private let maxDepth = 1024
+    /// The largest array the interpreter will allocate for an extension, in 32-bit words.
+    /// A length read from bytecode can be any 32-bit value; allocating it blindly turns a
+    /// malformed or hostile value into an immediate out-of-memory crash.
+    private static let maxArrayWords = 16_000_000
 
     private var heap: [HeapObject] = []
     private var stringHandles: [String: UInt32] = [:]
@@ -583,8 +587,10 @@ final class VirtualMachine {
     }
     private var frames: [CallFrame] = []
     var callStack: [String] {
-        frames.map { frame in
+        frames.compactMap { frame in
+            guard frame.classIndex >= 0, frame.classIndex < dex.classes.count else { return nil }
             let dexClass = dex.classes[frame.classIndex]
+            guard frame.methodIndex >= 0, frame.methodIndex < dexClass.methods.count else { return nil }
             let method = dexClass.methods[frame.methodIndex]
             return "\(dexClass.name).\(method.name)"
         }
@@ -1867,6 +1873,12 @@ final class VirtualMachine {
                 continue
             } else if Dalvik.isPayloadMarker(units[pc]) {
                 let skip = payloadSize(units: units, at: pc)
+                // A damaged fill-array payload can declare a length far past the method's
+                // code. Keep the skip inside the code and inside the Int32 slot the decoder uses.
+                if skip < 1 || skip > Int32.max - 1 || pc + skip > units.count {
+                    pc = units.count
+                    continue
+                }
                 slots[pc] = Int32(-skip)
                 pc += skip
                 continue
@@ -2046,9 +2058,13 @@ final class VirtualMachine {
                     throw InterpreterError.malformed("new-array of size \(size)")
                 }
                 let width = HeapArray.wordsPerElement(of: descriptor)
+                let (totalWords, overflow) = size.multipliedReportingOverflow(by: width)
+                guard !overflow, totalWords <= Self.maxArrayWords else {
+                    throw InterpreterError.malformed("new-array of size \(size) is too large")
+                }
                 let array = HeapArray(
                     typeDescriptor: descriptor,
-                    words: [UInt32](repeating: 0, count: size * width)
+                    words: [UInt32](repeating: 0, count: totalWords)
                 )
                 try regs.setWord(allocate(.array(array)), op.a)
 
@@ -2089,6 +2105,9 @@ final class VirtualMachine {
                 case 0x44:
                     try regs.setInt(Int32(bitPattern: word), op.a)
                 case 0x45:
+                    guard position + 1 < array.words.count else {
+                        throw InterpreterError.malformed("aget-wide past the end of the array")
+                    }
                     let high = array.words[position + 1]
                     try regs.setLong(Int64(bitPattern: UInt64(word) | UInt64(high) << 32), op.a)
                 case 0x46:
@@ -2114,6 +2133,9 @@ final class VirtualMachine {
                 case 0x4B:
                     array.words[position] = UInt32(bitPattern: try regs.int(op.a))
                 case 0x4C:
+                    guard position + 1 < array.words.count else {
+                        throw InterpreterError.malformed("aput-wide past the end of the array")
+                    }
                     let bits = UInt64(bitPattern: try regs.long(op.a))
                     array.words[position] = UInt32(bits & 0xFFFF_FFFF)
                     array.words[position + 1] = UInt32(bits >> 32)

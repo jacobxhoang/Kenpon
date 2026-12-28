@@ -116,7 +116,13 @@ struct ReaderView: View {
     /// Opening a chapter to read it from its last page (going back to the previous chapter).
     @State var pendingOpenAtEnd = false
     @State var autoBackgroundIsLight = false
-    @State var isZoomed = false
+    /// Spreads zoomed in by auto-zoom, pinch or double tap. Only the spread on screen
+    /// locks the pager, so a wide page loading beside it cannot stop it being swiped to.
+    @State var zoomedSpreadIDs: Set<String> = []
+    var isZoomed: Bool {
+        guard let id = currentPagedSpread?.id else { return false }
+        return zoomedSpreadIDs.contains(id)
+    }
     @State var viewSize: CGSize = .zero
     /// The title's chapter list, opened to move to another chapter without leaving the page.
     @State var showsChapters = false
@@ -678,7 +684,13 @@ struct ReaderView: View {
                 splitHalf: spread.splitHalf,
                 options: pagedViewOptions,
                 onTap: { point, size in handleTap(point, in: size) },
-                onZoom: { zoomed in isZoomed = zoomed },
+                onZoom: { zoomed in
+                    if zoomed {
+                        zoomedSpreadIDs.insert(spread.id)
+                    } else {
+                        zoomedSpreadIDs.remove(spread.id)
+                    }
+                },
                 onAspect: { id, ratio in
                     // The widths ahead are already known: only a new page writes.
                     if aspect[id] == nil { aspect[id] = ratio }

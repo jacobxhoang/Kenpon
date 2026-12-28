@@ -646,7 +646,7 @@ extension VirtualMachine {
             guard count >= 0 else {
                 throw InterpreterError.javaException("IllegalArgumentException: count is negative: \(count)")
             }
-            return .object(vm.stringHandle(String(repeating: vm.text(args, 0), count: count)))
+            return .object(vm.stringHandle(StandInsRepeat.repeated(vm.text(args, 0), count: count)))
         }
         register("java.lang.String.join(Ljava/lang/CharSequence;[Ljava/lang/CharSequence;)Ljava/lang/String;") { vm, args in
             let delimiter = vm.broadSequenceText(vm.handle(args, 0))
@@ -715,7 +715,7 @@ extension VirtualMachine {
             let lines = text.components(separatedBy: "\n")
             let indented = lines.map { line -> String in
                 if line.isEmpty { return line }
-                if amount >= 0 { return String(repeating: " ", count: amount) + line }
+                if amount >= 0 { return String(repeating: " ", count: min(amount, 100_000)) + line }
                 let drop = min(-amount, line.prefix(while: { $0 == " " }).count)
                 return String(line.dropFirst(drop))
             }.joined(separator: "\n")
@@ -1833,9 +1833,10 @@ extension VirtualMachine {
         guard let magnitude = UInt64(body, radix: radix) else { return nil }
         if negative {
             if bits == 32 {
-                return UInt64(UInt32(bitPattern: Int32(truncatingIfNeeded: -Int64(magnitude))))
+                guard magnitude <= UInt64(Int32.max) + 1 else { return nil }
+                return UInt64(UInt32(bitPattern: Int32(truncatingIfNeeded: 0 &- Int64(magnitude))))
             }
-            return UInt64(bitPattern: -Int64(bitPattern: magnitude))
+            return UInt64(bitPattern: Int64(bitPattern: 0 &- magnitude))
         }
         if bits == 32, magnitude > UInt64(UInt32.max) { return nil }
         return magnitude

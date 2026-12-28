@@ -140,15 +140,14 @@ struct MangaDetailView: View {
         .onChange(of: store.settings.chapterOrder) { _, _ in
             applyChapters(chapters)
         }
-        .confirmationDialog(
+        .alert(
             "Remove from library?",
-            isPresented: $confirmsRemoveLibrary,
-            titleVisibility: .visible
+            isPresented: $confirmsRemoveLibrary
         ) {
-            Button("Remove", role: .destructive) {
+            Button("Cancel", role: .cancel) {}
+            Button("Continue", role: .destructive) {
                 store.removeFromLibrary(shown)
             }
-            Button("Cancel", role: .cancel) {}
         } message: {
             Text("Reading progress and new chapter alerts for this title will be cleared.")
         }

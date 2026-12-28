@@ -722,10 +722,13 @@ final class ImageStore: @unchecked Sendable {
         let longer = width > Double(maxWidth)
             ? max(width, height) * Double(maxWidth) / width
             : max(width, height)
+        // A damaged or enormous header can name a dimension no image has; keep the
+        // thumbnail size in a range ImageIO and a phone's memory can handle.
+        let thumbnailSide = longer.isFinite ? Int(min(max(longer.rounded(), 1), 32_000)) : Int(maxWidth)
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: Int(longer.rounded()),
+            kCGImageSourceThumbnailMaxPixelSize: thumbnailSide,
             kCGImageSourceShouldCacheImmediately: true,
         ]
 

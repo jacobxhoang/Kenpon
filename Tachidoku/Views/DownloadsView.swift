@@ -98,31 +98,29 @@ struct DownloadsView: View {
                 }
             }
         }
-        .confirmationDialog(
+        .alert(
             mangaTitle == nil
                 ? "Remove every downloaded chapter?"
                 : "Remove every downloaded chapter of this title?",
-            isPresented: $showsRemoveAllDialog,
-            titleVisibility: .visible
+            isPresented: $showsRemoveAllDialog
         ) {
-            Button("Remove all", role: .destructive) {
+            Button("Cancel", role: .cancel) {}
+            Button("Continue", role: .destructive) {
                 for entry in downloaded {
                     store.downloads.remove(entry)
                 }
             }
-            Button("Cancel", role: .cancel) {}
         } message: {
             Text("The files are deleted from this device. The titles stay in your library.")
         }
-        .confirmationDialog(
+        .alert(
             "Remove the chapters you have read?",
-            isPresented: $showsRemoveReadDialog,
-            titleVisibility: .visible
+            isPresented: $showsRemoveReadDialog
         ) {
-            Button("Remove read chapters", role: .destructive) {
+            Button("Cancel", role: .cancel) {}
+            Button("Continue", role: .destructive) {
                 removeReadChapters()
             }
-            Button("Cancel", role: .cancel) {}
         } message: {
             Text("Their files are deleted from this device. You can download them again from the title's chapter list.")
         }

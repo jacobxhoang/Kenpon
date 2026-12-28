@@ -46,31 +46,29 @@ struct HistoryView: View {
                 }
             }
         }
-        .confirmationDialog(
+        .alert(
             "Clear the reading history?",
-            isPresented: $showsClearDialog,
-            titleVisibility: .visible
+            isPresented: $showsClearDialog
         ) {
-            Button("Clear history", role: .destructive) {
+            Button("Cancel", role: .cancel) {}
+            Button("Continue", role: .destructive) {
                 store.clearHistory()
             }
-            Button("Cancel", role: .cancel) {}
         } message: {
             Text("Your library, progress and read marks stay.")
         }
-        .confirmationDialog(
+        .alert(
             "Remove from history?",
             isPresented: $showsDeleteDialog,
-            titleVisibility: .visible,
             presenting: entryToDelete
         ) { entry in
+            Button("Cancel", role: .cancel) {}
             Button("Remove entry", role: .destructive) {
                 store.removeFromHistory(entry)
             }
             Button("Remove all chapters", role: .destructive) {
                 store.removeMangaFromHistory(entry.manga)
             }
-            Button("Cancel", role: .cancel) {}
         } message: { entry in
             Text("Remove only this chapter, or every chapter of \(entry.manga.title) from your history?")
         }

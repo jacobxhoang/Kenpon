@@ -345,7 +345,7 @@ final class ExtensionStore {
             "httpOnly": cookie.isHTTPOnly,
         ]
         if let expires = cookie.expiresDate {
-            json["expiresAt"] = Int64(expires.timeIntervalSince1970 * 1000)
+            json["expiresAt"] = javaInt64(expires.timeIntervalSince1970 * 1000)
         }
         return json
     }

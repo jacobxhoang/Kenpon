@@ -142,12 +142,13 @@ extension ReaderView {
             var seen = Set<Int>()
             var filtered: [Chapter] = []
             for item in list {
-                if item.number.isFinite, item.number >= 0 {
+                if item.number.isFinite, item.number >= 0, item.number < 9_000_000_000_000 {
                     let key = Int((item.number * 1000).rounded())
                     if seen.contains(key) {
                         if !ids.contains(item.id) { continue }
                         filtered.removeAll { existing in
-                            guard existing.number.isFinite, existing.number >= 0 else { return false }
+                            guard existing.number.isFinite, existing.number >= 0,
+                                  existing.number < 9_000_000_000_000 else { return false }
                             return Int((existing.number * 1000).rounded()) == key && !ids.contains(existing.id)
                         }
                     } else {
@@ -616,7 +617,7 @@ extension ReaderView {
         showChrome = true
         isLoading = true
         // A page left zoomed must not leave the next chapter's paging disabled.
-        isZoomed = false
+        zoomedSpreadIDs.removeAll()
         resetWebtoonFeed()
         chapter = next
     }

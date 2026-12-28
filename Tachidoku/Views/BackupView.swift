@@ -143,18 +143,17 @@ struct BackupView: View {
                 errorMessage = UserFacingError.message(for: error, fallback: "Couldn't complete the backup. Try again.")
             }
         }
-        .confirmationDialog(
+        .alert(
             "Replace what is here with the backup?",
             isPresented: Binding(
                 get: { pendingRestore != nil },
                 set: { newValue in if !newValue { pendingRestore = nil } }
-            ),
-            titleVisibility: .visible
+            )
         ) {
-            Button("Restore backup", role: .destructive) {
+            Button("Cancel", role: .cancel) { pendingRestore = nil }
+            Button("Continue", role: .destructive) {
                 restore()
             }
-            Button("Cancel", role: .cancel) { pendingRestore = nil }
         } message: {
             Text("The library, reading progress and settings in the file replace the ones here. Downloads and extensions stay.")
         }

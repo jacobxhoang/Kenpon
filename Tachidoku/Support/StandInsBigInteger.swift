@@ -10,6 +10,12 @@
 import Foundation
 
 final class NativeBigInteger {
+    /// The largest BigInteger the stand-in will build, in bits. An extension can ask for
+    /// `shiftLeft(2_000_000_000)` or `pow(1_000_000_000)`; without a ceiling that is an
+    /// immediate out-of-memory crash rather than an error the extension can handle.
+    static let maxBits = 1_000_000
+    static var maxWords: Int { maxBits / 32 }
+
     private(set) var negative: Bool
     private(set) var words: [UInt32]
 
@@ -49,6 +55,7 @@ final class NativeBigInteger {
             body.removeFirst()
         }
         guard !body.isEmpty else { return nil }
+        guard body.utf8.count <= 100_000 else { return nil }
         var result = NativeBigInteger()
         for character in body {
             guard let digit = NativeBigInteger.digitValue(character), digit < radix else { return nil }
@@ -88,6 +95,9 @@ final class NativeBigInteger {
             }
         }
         if shift > 0 { limbs.append(current) }
+        if limbs.count > NativeBigInteger.maxWords {
+            limbs = Array(limbs.suffix(NativeBigInteger.maxWords))
+        }
         if isNegative, limbs.allSatisfy({ $0 == 0 }) {
             self.init(negative: false, words: [])
         } else {
@@ -227,6 +237,9 @@ final class NativeBigInteger {
 
     func multiply(_ other: NativeBigInteger) -> NativeBigInteger {
         if isZero || other.isZero { return NativeBigInteger() }
+        guard words.count + other.words.count <= NativeBigInteger.maxWords else {
+            return NativeBigInteger()
+        }
         var result = [UInt32](repeating: 0, count: words.count + other.words.count + 1)
         for i in 0..<words.count {
             var carry: UInt64 = 0
@@ -265,7 +278,7 @@ final class NativeBigInteger {
     }
 
     func withBit(_ index: Int, _ value: Bool) -> NativeBigInteger {
-        guard index >= 0 else { return copy() }
+        guard index >= 0, index < NativeBigInteger.maxBits else { return copy() }
         let limb = index / 32
         let mask = UInt32(1) << UInt32(index % 32)
         var result = words
@@ -287,6 +300,8 @@ final class NativeBigInteger {
 
     func shiftedLeft(_ distance: Int) -> NativeBigInteger {
         if distance <= 0 || isZero { return copy() }
+        guard distance < NativeBigInteger.maxBits,
+              bitLength <= NativeBigInteger.maxBits - distance else { return copy() }
         let wordShift = distance / 32
         let bitShift = UInt32(distance % 32)
         var result = [UInt32](repeating: 0, count: wordShift)
@@ -670,6 +685,10 @@ extension VirtualMachine {
             guard exponent >= 0 else {
                 throw InterpreterError.javaException("ArithmeticException: Negative exponent")
             }
+            if exponent > 0, !value.isZero,
+               value.bitLength > NativeBigInteger.maxBits / exponent {
+                throw InterpreterError.javaException("ArithmeticException: BigInteger result is too large")
+            }
             return .object(vm.allocateForeign(owner, value.power(exponent)))
         }
         register("\(owner).compareTo(\(owner);)I") { vm, args in
@@ -732,7 +751,11 @@ extension VirtualMachine {
         }
         register("\(owner).shiftLeft(I)\(owner);") { vm, args in
             guard let value = operand(vm, args, 0) else { throw InterpreterError.malformed("BigInteger.shiftLeft") }
-            return .object(vm.allocateForeign(owner, value.shiftedLeft(Int(vm.int(args, 1)))))
+            let distance = Int(vm.int(args, 1))
+            if distance > 0, !value.isZero, distance > NativeBigInteger.maxBits - value.bitLength {
+                throw InterpreterError.javaException("ArithmeticException: BigInteger result is too large")
+            }
+            return .object(vm.allocateForeign(owner, value.shiftedLeft(distance)))
         }
         register("\(owner).shiftRight(I)\(owner);") { vm, args in
             guard let value = operand(vm, args, 0) else { throw InterpreterError.malformed("BigInteger.shiftRight") }

@@ -835,12 +835,12 @@ final class RuntimeSource: MangaSource {
                 // pick a scanlation group's pages by its scanlator.
                 payload.chapterNumber = Float(chapter.number)
                 if chapter.number.isFinite, chapter.number >= 0 {
-                    let text = chapter.number == chapter.number.rounded()
+                    let text = chapter.number == chapter.number.rounded() && chapter.number < 9_000_000_000_000_000
                         ? String(Int(chapter.number))
                         : String(chapter.number)
                     payload.number = vm.stringHandle(text)
                 }
-                payload.dateUpload = Int64(chapter.dateUpload.timeIntervalSince1970 * 1000)
+                payload.dateUpload = javaInt64(chapter.dateUpload.timeIntervalSince1970 * 1000)
                 if let scanlator = chapter.scanlator, !scanlator.isEmpty {
                     payload.scanlator = vm.stringHandle(scanlator)
                     payload.scanlators = vm.listHandle([vm.stringHandle(scanlator)])
@@ -1429,7 +1429,7 @@ final class RuntimeSource: MangaSource {
         payload.url = vm.stringHandle(chapter.url)
         payload.name = vm.stringHandle(chapter.name)
         payload.episodeNumber = Float(chapter.number)
-        payload.dateUpload = Int64(chapter.dateUpload.timeIntervalSince1970 * 1000)
+        payload.dateUpload = javaInt64(chapter.dateUpload.timeIntervalSince1970 * 1000)
         payload.fillermark = chapter.filler == true
         if let scanlator = chapter.scanlator, !scanlator.isEmpty {
             payload.scanlator = vm.stringHandle(scanlator)

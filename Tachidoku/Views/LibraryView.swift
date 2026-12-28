@@ -357,20 +357,19 @@ struct LibraryView: View {
             )) { box in
                 CategoryPickerView(mangas: selectedMangas(ids: box.ids))
             }
-            .confirmationDialog(
+            .alert(
                 removalRequest?.title ?? "Remove from library?",
                 isPresented: Binding(
                     get: { removalRequest != nil },
                     set: { newValue in if !newValue { removalRequest = nil } }
                 ),
-                titleVisibility: .visible,
                 presenting: removalRequest
             ) { request in
-                Button("Remove", role: .destructive) {
-                    confirmRemoval(request)
-                }
                 Button("Cancel", role: .cancel) {
                     removalRequest = nil
+                }
+                Button("Continue", role: .destructive) {
+                    confirmRemoval(request)
                 }
             } message: { request in
                 Text(request.message)

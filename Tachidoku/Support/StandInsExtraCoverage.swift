@@ -47,8 +47,10 @@ final class NativeCoveragePdfPage {
         self.index = index
         if let page = document?.page(at: index + 1) {
             let box = page.getBoxRect(.mediaBox)
-            width = Int(abs(box.width).rounded())
-            height = Int(abs(box.height).rounded())
+            let rawWidth = abs(box.width).rounded()
+            let rawHeight = abs(box.height).rounded()
+            width = rawWidth.isFinite ? Int(min(rawWidth, 1_000_000)) : 0
+            height = rawHeight.isFinite ? Int(min(rawHeight, 1_000_000)) : 0
         } else {
             width = 0
             height = 0
@@ -443,9 +445,10 @@ extension VirtualMachine {
         register("java.lang.reflect.Array.newInstance(Ljava/lang/Class;[I)Ljava/lang/Object;") { vm, args in
             var count = 1
             if case .array(let dimensions)? = vm.object(at: vm.handle(args, 1)), let first = dimensions.words.first {
-                count = Int(first)
+                count = Int(Int32(bitPattern: first))
             }
-            let words = [UInt32](repeating: 0, count: max(count, 0))
+            let length = min(max(count, 0), 16_000_000)
+            let words = [UInt32](repeating: 0, count: length)
             return .object(vm.allocate(.array(HeapArray(typeDescriptor: "[Ljava/lang/Object;", words: words))))
         }
         register("java.security.AccessControlContext.<init>([Ljava/security/ProtectionDomain;)V") { vm, args in
@@ -560,6 +563,9 @@ extension VirtualMachine {
         let byteBuffer = "java.nio.ByteBuffer"
         register("\(byteBuffer).allocate(I)Ljava/nio/ByteBuffer;") { vm, args in
             let count = max(Int(vm.int(args, 0)), 0)
+            guard count <= NativeByteBuffer.maxLength else {
+                throw InterpreterError.javaException("OutOfMemoryError: buffer is too large")
+            }
             return .object(vm.allocateForeign(byteBuffer, NativeByteBuffer(Data(count: count))))
         }
         register("\(byteBuffer).wrap([B)Ljava/nio/ByteBuffer;") { vm, args in
@@ -577,6 +583,9 @@ extension VirtualMachine {
         let charBuffer = "java.nio.CharBuffer"
         register("\(charBuffer).allocate(I)Ljava/nio/CharBuffer;") { vm, args in
             let count = max(Int(vm.int(args, 0)), 0)
+            guard count <= 4_000_000 else {
+                throw InterpreterError.javaException("OutOfMemoryError: buffer is too large")
+            }
             return .object(vm.allocateForeign(charBuffer, NativeCoverageCharBuffer(String(repeating: " ", count: count))))
         }
         register("\(charBuffer).wrap(Ljava/lang/CharSequence;II)Ljava/nio/CharBuffer;") { vm, args in
@@ -644,7 +653,7 @@ extension VirtualMachine {
             return .int(-1)
         }
         register("\(arrays).copyOf([Ljava/lang/Object;ILjava/lang/Class;)[Ljava/lang/Object;") { vm, args in
-            let length = max(Int(vm.int(args, 1)), 0)
+            let length = min(max(Int(vm.int(args, 1)), 0), 16_000_000)
             let count = Int(vm.int(args, 2))
             var words: [UInt32] = []
             if case .array(let array)? = vm.object(at: vm.handle(args, 0)) { words = array.words }
@@ -834,9 +843,13 @@ extension VirtualMachine {
             .object(vm.streamHandle([vm.handle(args, 0)]))
         }
         register("java.util.stream.IntStream.rangeClosed(II)Ljava/util/stream/IntStream;") { vm, args in
-            let start = vm.int(args, 0)
-            let end = vm.int(args, 1)
-            let values = start <= end ? Array(start...end) : []
+            let start = Int(vm.int(args, 0))
+            let end = Int(vm.int(args, 1))
+            let count = start <= end ? end - start + 1 : 0
+            guard count <= 4_000_000 else {
+                throw InterpreterError.javaException("OutOfMemoryError: range is too large")
+            }
+            let values: [Int32] = start <= end ? (start...end).map { Int32(truncatingIfNeeded: $0) } : []
             return .object(vm.allocateForeign("java.util.stream.IntStream", NativeIntStream(values)))
         }
         register("java.util.stream.StreamSupport.stream(Ljava/util/function/Supplier;IZ)Ljava/util/stream/Stream;") { vm, args in
@@ -1498,7 +1511,8 @@ extension VirtualMachine {
                 if descriptor.hasPrefix("(["), case .array(let array)? = vm.object(at: vm.handle(args, 1)) {
                     vm.foreign[vm.handle(args, 0)] = NativeList(array.words)
                 } else {
-                    let count = descriptor == "(I)V" ? max(Int(vm.int(args, 1)), 0) : 0
+                    let requested = descriptor == "(I)V" ? max(Int(vm.int(args, 1)), 0) : 0
+                    let count = min(requested, 16_000_000)
                     vm.foreign[vm.handle(args, 0)] = NativeList([UInt32](repeating: 0, count: count))
                 }
                 return .void
@@ -1516,9 +1530,13 @@ extension VirtualMachine {
             .object(vm.handle(args, 1))
         }
         register("java.util.stream.IntStream.range(II)Ljava/util/stream/IntStream;") { vm, args in
-            let start = vm.int(args, 0)
-            let end = vm.int(args, 1)
-            let values = start < end ? Array(start..<end) : []
+            let start = Int(vm.int(args, 0))
+            let end = Int(vm.int(args, 1))
+            let count = start < end ? end - start : 0
+            guard count <= 4_000_000 else {
+                throw InterpreterError.javaException("OutOfMemoryError: range is too large")
+            }
+            let values: [Int32] = start < end ? (start..<end).map { Int32(truncatingIfNeeded: $0) } : []
             return .object(vm.allocateForeign("java.util.stream.IntStream", NativeIntStream(values)))
         }
         register("java.util.stream.Stream.of([Ljava/lang/Object;)Ljava/util/stream/Stream;") { vm, args in
@@ -1774,7 +1792,7 @@ extension VirtualMachine {
         }
         register("kotlin.time.jdk8.InstantConversionsJDK8Kt.toJavaInstant(Lkotlin/time/Instant;)Ljava/time/Instant;") { vm, args in
             let source = vm.payload(at: vm.handle(args, 0), as: VirtualMachine.NativeInstant.self)
-            let millis = (source?.seconds ?? 0) * 1000 + Int64((source?.nanoseconds ?? 0) / 1_000_000)
+            let millis = (source?.seconds ?? 0) &* 1000 &+ Int64((source?.nanoseconds ?? 0) / 1_000_000)
             return .object(vm.allocateForeign("java.time.Instant", NativeTemporal(kind: .instant, epochMillis: millis)))
         }
         register("kotlinx.coroutines.selects.SelectImplementation.<init>(Lkotlin/coroutines/CoroutineContext;)V") { vm, args in

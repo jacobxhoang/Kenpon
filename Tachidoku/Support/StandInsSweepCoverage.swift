@@ -531,7 +531,7 @@ extension VirtualMachine {
                 formatter.timeZone = TimeZone(identifier: "GMT")
                 formatter.dateFormat = pattern
                 if let date = formatter.date(from: raw) {
-                    let millis = Int64((date.timeIntervalSince1970 * 1000).rounded())
+                    let millis = javaInt64((date.timeIntervalSince1970 * 1000).rounded())
                     return .object(vm.allocateForeign("java.util.Date", NativeDate(millis: millis)))
                 }
             }
@@ -898,8 +898,8 @@ extension VirtualMachine {
             if let pbe = vm.payload(at: spec, as: NativeSweepPBEKeySpec.self) {
                 let upper = algorithm.uppercased()
                 if upper.contains("PBKDF2"), !pbe.salt.isEmpty, pbe.iterations > 0 {
-                    let length = pbe.keyLength > 0 ? pbe.keyLength / 8 : 32
-                    var derived = Data(count: max(length, 1))
+                    let length = min(max(pbe.keyLength > 0 ? pbe.keyLength / 8 : 32, 1), 4096)
+                    var derived = Data(count: length)
                     let prf: CCPseudoRandomAlgorithm
                     if upper.contains("SHA512") { prf = CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA512) }
                     else if upper.contains("SHA256") { prf = CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256) }
@@ -916,7 +916,7 @@ extension VirtualMachine {
                                     prf,
                                     UInt32(pbe.iterations),
                                     output.bindMemory(to: UInt8.self).baseAddress,
-                                    max(length, 1)
+                                    length
                                 )
                             }
                         }

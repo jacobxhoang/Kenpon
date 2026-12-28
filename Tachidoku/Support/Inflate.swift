@@ -38,6 +38,9 @@ enum Inflate {
         let distance: CanonicalCode
     }
 
+    /// A compressed stream can expand without bound. Stop well before memory is exhausted.
+    private static let maxOutputBytes = 256 * 1024 * 1024
+
     static func raw(_ data: Data) throws -> Data {
         let bytes = [UInt8](data)
         return Data(try rawBytes(bytes))
@@ -48,7 +51,7 @@ enum Inflate {
     static func rawPrefix(_ bytes: [UInt8]) throws -> (data: Data, consumed: Int) {
         var reader = BitReader(bytes: bytes)
         var output: [UInt8] = []
-        output.reserveCapacity(max(bytes.count * 3, 4096))
+        output.reserveCapacity(min(max(bytes.count * 3, 4096), maxOutputBytes))
 
         var isFinal = false
         while !isFinal {
@@ -80,7 +83,7 @@ enum Inflate {
     private static func rawBytes(_ bytes: [UInt8]) throws -> [UInt8] {
         var reader = BitReader(bytes: bytes)
         var output: [UInt8] = []
-        output.reserveCapacity(max(bytes.count * 3, 4096))
+        output.reserveCapacity(min(max(bytes.count * 3, 4096), maxOutputBytes))
 
         var isFinal = false
         while !isFinal {
@@ -117,6 +120,9 @@ enum Inflate {
             throw InflateError.invalidData("stored block length mismatch")
         }
 
+        guard length <= maxOutputBytes - output.count else {
+            throw InflateError.invalidData("output is too large")
+        }
         for _ in 0..<length {
             output.append(try reader.byte())
         }
@@ -131,6 +137,9 @@ enum Inflate {
             let symbol = try decode(reader: &reader, code: table.literal)
 
             if symbol < 256 {
+                guard output.count < maxOutputBytes else {
+                    throw InflateError.invalidData("output is too large")
+                }
                 output.append(UInt8(symbol))
                 continue
             }
@@ -154,6 +163,9 @@ enum Inflate {
             let distance = Tables.distanceBase[distanceSymbol] + (try reader.bits(Tables.distanceExtra[distanceSymbol]))
             guard distance > 0, distance <= output.count else {
                 throw InflateError.invalidData("distance before start of data")
+            }
+            guard length <= maxOutputBytes - output.count else {
+                throw InflateError.invalidData("output is too large")
             }
 
             var index = output.count - distance

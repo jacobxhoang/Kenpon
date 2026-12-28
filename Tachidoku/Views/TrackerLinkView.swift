@@ -84,19 +84,18 @@ struct TrackerLinkView: View {
                 Text(errorMessage ?? "")
             }
         }
-        .confirmationDialog(
+        .alert(
             pendingLinkAction?.title(service: service) ?? "",
             isPresented: Binding(
                 get: { pendingLinkAction != nil },
                 set: { newValue in if !newValue { pendingLinkAction = nil } }
             ),
-            titleVisibility: .visible,
             presenting: pendingLinkAction
         ) { action in
-            Button(action == .unlink ? "Unlink" : "Sign Out", role: .destructive) {
+            Button("Cancel", role: .cancel) { pendingLinkAction = nil }
+            Button("Continue", role: .destructive) {
                 perform(action)
             }
-            Button("Cancel", role: .cancel) { pendingLinkAction = nil }
         } message: { action in
             Text(action.message(service: service))
         }

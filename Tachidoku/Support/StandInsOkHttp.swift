@@ -150,7 +150,14 @@ final class NativeRequestBody {
 
 final class NativeSource {
     var data: Data
-    var offset = 0
+    /// Kept inside the data: a skip or seek from an extension can pass any 64-bit
+    /// value, and reads index the bytes directly.
+    var offset = 0 {
+        didSet {
+            let clamped = min(max(offset, 0), data.count)
+            if offset != clamped { offset = clamped }
+        }
+    }
     /// A file this sink writes to, when it came from `File.sink()`.
     var fileURL: URL?
 
@@ -160,7 +167,8 @@ final class NativeSource {
     }
 
     var remaining: Data {
-        offset < data.count ? data.subdata(in: offset..<data.count) : Data()
+        let start = min(max(offset, 0), data.count)
+        return start < data.count ? data.subdata(in: start..<data.count) : Data()
     }
 
     func persist() {
@@ -649,7 +657,7 @@ extension VirtualMachine {
             let builder = try vm.url(args, 0, "HttpUrl.Builder.setPathSegment")
             let index = Int(vm.int(args, 1))
             let segment = vm.text(args, 2)
-            if index >= 0 {
+            if index >= 0, index <= 100_000 {
                 while builder.segments.count <= index { builder.segments.append("") }
                 builder.segments[index] = segment
             }
@@ -1772,7 +1780,7 @@ extension VirtualMachine {
                 guard let cookie = vm.payload(at: vm.handle(args, 0), as: NativeCookie.self),
                       let expires = cookie.stored.expiresAt
                 else { return .long(0) }
-                return .long(Int64(expires * 1000))
+                return .long(javaInt64(expires * 1000))
             }
             register("\(owner).secure()Z") { vm, args in
                 .int(vm.payload(at: vm.handle(args, 0), as: NativeCookie.self)?.stored.secure == true ? 1 : 0)
@@ -1876,7 +1884,9 @@ extension VirtualMachine {
             }
             register("\(owner).skip(J)V") { vm, args in
                 if let source = vm.payload(at: vm.handle(args, 0), as: NativeSource.self) {
-                    source.offset = min(source.data.count, source.offset + max(Int(vm.long(args, 1)), 0))
+                    let requested = max(Int(vm.long(args, 1)), 0)
+                    let available = max(source.data.count - source.offset, 0)
+                    source.offset += min(requested, available)
                 }
                 return .void
             }
@@ -2075,7 +2085,9 @@ extension VirtualMachine {
             guard let source = vm.payload(at: vm.handle(args, 0), as: NativeSource.self),
                   case .array(let array)? = vm.object(at: vm.handle(args, 1))
             else { return .long(-1) }
-            let count = Int(min(vm.long(args, 2), Int64(array.words.count)))
+            let requested = min(vm.long(args, 2), Int64(array.words.count))
+            guard requested > 0 else { return .long(0) }
+            let count = Int(requested)
             let available = max(source.data.count - source.offset, 0)
             let taken = min(count, available)
             if taken == 0 { return .long(-1) }
@@ -2097,7 +2109,9 @@ extension VirtualMachine {
         }
         register("okio.Buffer.skip(J)V") { vm, args in
             if let source = vm.payload(at: vm.handle(args, 0), as: NativeSource.self) {
-                source.offset = min(source.data.count, source.offset + Int(vm.long(args, 1)))
+                let requested = max(Int(vm.long(args, 1)), 0)
+                let available = max(source.data.count - source.offset, 0)
+                source.offset += min(requested, available)
             }
             return .void
         }

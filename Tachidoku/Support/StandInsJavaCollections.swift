@@ -2073,7 +2073,7 @@ extension VirtualMachine {
         }
         register("\(owner).repeat(Ljava/lang/String;I)Ljava/lang/String;") { vm, args in
             let count = max(Int(vm.int(args, 1)), 0)
-            return .object(vm.stringHandle(String(repeating: vm.text(args, 0), count: count)))
+            return .object(vm.stringHandle(StandInsRepeat.repeated(vm.text(args, 0), count: count)))
         }
         register("\(owner).substring(Ljava/lang/String;I)Ljava/lang/String;") { vm, args in
             let units = vm.broadUTF16(vm.handle(args, 0))
@@ -2098,7 +2098,7 @@ extension VirtualMachine {
             if vm.int(args, 3) & 2 == 0 {
                 pad = String(UnicodeScalar(vm.handle(args, 2)) ?? " ")
             }
-            let missing = length - text.count
+            let missing = min(max(length - text.count, 0), 4_000_000)
             return .object(vm.stringHandle(missing > 0 ? String(repeating: pad, count: missing) + text : text))
         }
         register("\(owner).padEnd$default(Ljava/lang/String;ICILjava/lang/Object;)Ljava/lang/String;") { vm, args in
@@ -2108,7 +2108,7 @@ extension VirtualMachine {
             if vm.int(args, 3) & 2 == 0 {
                 pad = String(UnicodeScalar(vm.handle(args, 2)) ?? " ")
             }
-            let missing = length - text.count
+            let missing = min(max(length - text.count, 0), 4_000_000)
             return .object(vm.stringHandle(missing > 0 ? text + String(repeating: pad, count: missing) : text))
         }
         register("\(owner).isNullOrEmpty(Ljava/lang/CharSequence;)Z") { vm, args in

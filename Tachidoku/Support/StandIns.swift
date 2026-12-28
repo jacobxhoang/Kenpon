@@ -12,6 +12,21 @@
 import Foundation
 import CryptoKit
 
+/// Bounded string repetition for the Java/Kotlin stand-ins: a count read from extension
+/// code (or a format width) can be any 32-bit value, and repeating without a ceiling
+/// allocates gigabytes at once.
+enum StandInsRepeat {
+    static let maxCharacters = 4_000_000
+
+    static func repeated(_ text: String, count: Int) -> String {
+        guard count > 0, !text.isEmpty else { return "" }
+        let unit = max(text.utf16.count, 1)
+        let safeCount = min(count, maxCharacters / unit)
+        guard safeCount > 0 else { return "" }
+        return String(repeating: text, count: safeCount)
+    }
+}
+
 // MARK: - Payloads
 
 final class NativeList {
@@ -485,7 +500,8 @@ enum JavaFormat {
             case "f", "e", "E", "g", "G":
                 let real = value().real
                 numeric = true
-                let digits = precision ?? 6
+                var digits = precision ?? 6
+                if digits > 1_000 { digits = 1_000 }
                 switch conversion {
                 case "e", "E":
                     piece = String(format: "%.\(digits)e", real)
@@ -510,7 +526,7 @@ enum JavaFormat {
             }
 
             if let size = Int(width), piece.count < size {
-                let padding = size - piece.count
+                let padding = min(max(size - piece.count, 0), 100_000)
                 if flags.contains("0"), numeric {
                     // Zero padding goes inside the sign, as Java writes it.
                     let sign = piece.hasPrefix("-") || piece.hasPrefix("+") ? String(piece.removeFirst()) : ""
@@ -1061,14 +1077,14 @@ extension VirtualMachine {
             let text = vm.text(args, 0)
             let length = Int(vm.int(args, 1))
             let pad = String(UnicodeScalar(vm.handle(args, 2)) ?? " ")
-            let missing = length - text.count
+            let missing = min(max(length - text.count, 0), 4_000_000)
             return .object(vm.stringHandle(missing > 0 ? String(repeating: pad, count: missing) + text : text))
         }
         register("kotlin.text.StringsKt.padEnd(Ljava/lang/String;IC)Ljava/lang/String;") { vm, args in
             let text = vm.text(args, 0)
             let length = Int(vm.int(args, 1))
             let pad = String(UnicodeScalar(vm.handle(args, 2)) ?? " ")
-            let missing = length - text.count
+            let missing = min(max(length - text.count, 0), 4_000_000)
             return .object(vm.stringHandle(missing > 0 ? text + String(repeating: pad, count: missing) : text))
         }
         register("kotlin.text.StringsKt.replaceAfterLast$default(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;") { vm, args in
@@ -1212,12 +1228,10 @@ extension VirtualMachine {
             }
         }
         register("kotlin.text.StringsKt.repeat(Ljava/lang/CharSequence;I)Ljava/lang/CharSequence;") { vm, args in
-            let count = Swift.max(Int(vm.int(args, 1)), 0)
-            return .object(vm.stringHandle(String(repeating: vm.text(args, 0), count: count)))
+            .object(vm.stringHandle(StandInsRepeat.repeated(vm.text(args, 0), count: Int(vm.int(args, 1)))))
         }
         register("kotlin.text.StringsKt.repeat(Ljava/lang/CharSequence;I)Ljava/lang/String;") { vm, args in
-            let count = Swift.max(Int(vm.int(args, 1)), 0)
-            return .object(vm.stringHandle(String(repeating: vm.text(args, 0), count: count)))
+            .object(vm.stringHandle(StandInsRepeat.repeated(vm.text(args, 0), count: Int(vm.int(args, 1)))))
         }
         register("kotlin.text.StringsKt.trimIndent(Ljava/lang/String;)Ljava/lang/String;") { vm, args in
             let lines = vm.text(args, 0).split(separator: "\n", omittingEmptySubsequences: false)
@@ -1915,8 +1929,9 @@ extension VirtualMachine {
         register("kotlin.collections.MapsKt.mapCapacity(I)I") { vm, args in
             let size = Int(vm.int(args, 0))
             if size < 3 { return .int(Int32(Swift.max(size, 0) + 1)) }
-            if Double(size) < Double(Int32.max) / 0.75 {
-                return .int(Int32(Double(size) / 0.75) + 1)
+            let capacity = Double(size) / 0.75
+            if capacity < Double(Int32.max) {
+                return .int(Int32(capacity) + 1)
             }
             return .int(Int32.max)
         }
@@ -3478,7 +3493,7 @@ extension VirtualMachine {
         register("kotlin.time.Instant$Companion.parseOrNull(Ljava/lang/CharSequence;)Lkotlin/time/Instant;") { vm, args in
             let text = vm.text(args, 1)
             guard let date = ISO8601DateFormatter().date(from: text) else { return .object(0) }
-            let millis = Int64(date.timeIntervalSince1970 * 1000)
+            let millis = javaInt64(date.timeIntervalSince1970 * 1000)
             return .object(vm.allocateForeign("kotlin.time.Instant", NativeDuration(millis)))
         }
         register("kotlin.time.Instant$Companion.parse(Ljava/lang/CharSequence;)Lkotlin/time/Instant;") { vm, args in
@@ -3486,7 +3501,7 @@ extension VirtualMachine {
             guard let date = ISO8601DateFormatter().date(from: text) else {
                 throw InterpreterError.javaException("DateTimeParseException: Text '\(text)' could not be parsed.")
             }
-            let millis = Int64(date.timeIntervalSince1970 * 1000)
+            let millis = javaInt64(date.timeIntervalSince1970 * 1000)
             return .object(vm.allocateForeign("kotlin.time.Instant", NativeDuration(millis)))
         }
         register("kotlin.time.Instant$Companion.getDISTANT_PAST()Lkotlin/time/Instant;") { vm, _ in
@@ -3516,15 +3531,30 @@ extension VirtualMachine {
             .object(vm.allocateForeign("kotlin.time.Instant", NativeDuration(vm.long(args, 0))))
         }
         register("kotlin.time.Instant$Companion.fromEpochSeconds(J)Lkotlin/time/Instant;") { vm, args in
-            .object(vm.allocateForeign("kotlin.time.Instant", NativeDuration(vm.long(args, 0) * 1000)))
+            let seconds = vm.long(args, 0)
+            let (millis, overflow) = seconds.multipliedReportingOverflow(by: 1000)
+            return .object(vm.allocateForeign(
+                "kotlin.time.Instant",
+                NativeDuration(overflow ? (seconds < 0 ? Int64.min : Int64.max) : millis)
+            ))
         }
         register("kotlin.time.Instant.minus-LRDsOJo(J)Lkotlin/time/Instant;") { vm, args in
             let millis = vm.payload(at: vm.handle(args, 0), as: NativeDuration.self)?.nanoseconds ?? 0
-            return .object(vm.allocateForeign("kotlin.time.Instant", NativeDuration(millis - vm.long(args, 1) / 1_000_000)))
+            let delta = vm.long(args, 1) / 1_000_000
+            let (value, overflow) = millis.subtractingReportingOverflow(delta)
+            return .object(vm.allocateForeign(
+                "kotlin.time.Instant",
+                NativeDuration(overflow ? (millis < 0 ? Int64.min : Int64.max) : value)
+            ))
         }
         register("kotlin.time.Instant.plus-LRDsOJo(J)Lkotlin/time/Instant;") { vm, args in
             let millis = vm.payload(at: vm.handle(args, 0), as: NativeDuration.self)?.nanoseconds ?? 0
-            return .object(vm.allocateForeign("kotlin.time.Instant", NativeDuration(millis + vm.long(args, 1) / 1_000_000)))
+            let delta = vm.long(args, 1) / 1_000_000
+            let (value, overflow) = millis.addingReportingOverflow(delta)
+            return .object(vm.allocateForeign(
+                "kotlin.time.Instant",
+                NativeDuration(overflow ? (millis < 0 ? Int64.min : Int64.max) : value)
+            ))
         }
         register("kotlin.time.Instant.compareTo(Lkotlin/time/Instant;)I") { vm, args in
             let left = vm.payload(at: vm.handle(args, 0), as: NativeDuration.self)?.nanoseconds ?? 0
@@ -3575,7 +3605,7 @@ extension VirtualMachine {
             .object(vm.handle(args, 0))
         }
         register("java.util.Collections.nCopies(ILjava/lang/Object;)Ljava/util/List;") { vm, args in
-            let count = max(Int(vm.int(args, 0)), 0)
+            let count = min(max(Int(vm.int(args, 0)), 0), 4_000_000)
             let item = vm.handle(args, 1)
             return .object(vm.listHandle(Array(repeating: item, count: count)))
         }
@@ -4047,8 +4077,9 @@ extension VirtualMachine {
                 guard case .array(let old)? = vm.object(at: vm.handle(args, 0)) else {
                     throw InterpreterError.nullReference("Arrays.copyOf")
                 }
-                let length = max(Int(vm.int(args, 1)), 0)
+                let requested = max(Int(vm.int(args, 1)), 0)
                 let per = old.wordsPerElement
+                let length = min(requested, 16_000_000 / max(per, 1))
                 var words = Array(old.words.prefix(length * per))
                 words += [UInt32](repeating: 0, count: length * per - words.count)
                 return .object(vm.allocate(.array(HeapArray(typeDescriptor: old.typeDescriptor, words: words))))
@@ -4060,8 +4091,9 @@ extension VirtualMachine {
                 guard case .array(let old)? = vm.object(at: vm.handle(args, 0)) else {
                     throw InterpreterError.nullReference("ArraysKt.copyOf")
                 }
-                let length = max(Int(vm.int(args, 1)), 0)
+                let requested = max(Int(vm.int(args, 1)), 0)
                 let per = old.wordsPerElement
+                let length = min(requested, 16_000_000 / max(per, 1))
                 var words = Array(old.words.prefix(length * per))
                 words += [UInt32](repeating: 0, count: length * per - words.count)
                 return .object(vm.allocate(.array(HeapArray(typeDescriptor: old.typeDescriptor, words: words))))

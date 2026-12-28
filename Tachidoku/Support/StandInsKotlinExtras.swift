@@ -716,11 +716,12 @@ extension VirtualMachine {
             }
             register("\(owner).setLength(I)V") { vm, args in
                 let builder = try vm.builder(args, 0, "setLength")
-                let length = max(Int(vm.int(args, 1)), 0)
-                if length < builder.text.count {
-                    builder.text = String(builder.text.prefix(length))
-                } else if length > builder.text.count {
-                    builder.text += String(repeating: "\0", count: length - builder.text.count)
+                let requested = max(Int(vm.int(args, 1)), 0)
+                if requested < builder.text.count {
+                    builder.text = String(builder.text.prefix(requested))
+                } else if requested > builder.text.count {
+                    let added = min(requested - builder.text.count, 4_000_000)
+                    builder.text += String(repeating: "\0", count: added)
                 }
                 return .void
             }

@@ -68,7 +68,9 @@ enum Gzip {
             guard position < bytes.count else { throw GzipError.malformed("truncated header") }
 
             // The deflate stream runs until the inflater has consumed a final block.
+            guard bytes.count - position > 0 else { break }
             let (inflated, consumed) = try Inflate.rawPrefix(Array(bytes[position...]))
+            guard consumed > 0 else { throw GzipError.malformed("empty deflate stream") }
             output.append(inflated)
             position += consumed
 

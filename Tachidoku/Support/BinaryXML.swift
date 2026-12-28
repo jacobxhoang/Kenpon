@@ -112,6 +112,10 @@ enum BinaryXML {
             guard chunkSize >= 8, offset + chunkSize <= end else { break }
 
             if chunkType == 0x0102 {
+                guard chunkSize >= 30 else {
+                    offset += chunkSize
+                    continue
+                }
                 let nameIndex = Int(readUInt32(bytes, offset + 20))
                 var node = BinaryXMLNode(name: string(at: nameIndex, in: strings) ?? "")
 
@@ -121,7 +125,7 @@ enum BinaryXML {
 
                 var position = offset + 16 + attributeStart
                 for _ in 0..<attributeCount {
-                    guard position + 20 <= offset + chunkSize else { break }
+                    guard position >= offset, position + 20 <= offset + chunkSize else { break }
 
                     let namespaceIndex = readUInt32(bytes, position)
                     let attributeNameIndex = Int(readUInt32(bytes, position + 4))
@@ -146,9 +150,12 @@ enum BinaryXML {
                     } else if valueType == 0x04 {
                         // TYPE_FLOAT: an extension's lib version is stored this way.
                         let number = Float(bitPattern: valueData)
-                        value = number == number.rounded()
-                            ? String(Int(number))
-                            : String(number)
+                        if number.isFinite, number.rounded() == number,
+                           abs(number) < 9_000_000_000_000_000 {
+                            value = String(Int(number))
+                        } else {
+                            value = String(number)
+                        }
                     } else {
                         value = String(valueData)
                     }
@@ -200,27 +207,37 @@ enum BinaryXML {
         let stringsStart = Int(readUInt32(bytes, chunkOffset + 20))
         let isUTF8 = (flags & 0x100) != 0
 
-        var result: [String] = []
-        result.reserveCapacity(stringCount)
+        // A damaged pool can declare more strings than its chunk can hold.
+        let availableCount = max((chunkSize - 28) / 4, 0)
+        let count = min(stringCount, availableCount)
 
-        for index in 0..<stringCount {
+        var result: [String] = []
+        result.reserveCapacity(count)
+
+        for index in 0..<count {
             let offsetPosition = chunkOffset + 28 + index * 4
             guard offsetPosition + 4 <= chunkOffset + chunkSize else { break }
 
-            var position = chunkOffset + stringsStart + Int(readUInt32(bytes, offsetPosition))
-            guard position < bytes.count else { continue }
+            let relative = Int(readUInt32(bytes, offsetPosition))
+            guard relative >= 0, stringsStart >= 0, stringsStart <= chunkSize else { continue }
+            var position = chunkOffset + stringsStart + relative
+            guard position >= 0, position < bytes.count else { continue }
 
             if isUTF8 {
+                guard position < bytes.count else { continue }
                 var characterLength = Int(bytes[position])
                 position += 1
                 if characterLength & 0x80 != 0 {
+                    guard position < bytes.count else { continue }
                     characterLength = ((characterLength & 0x7F) << 8) | Int(bytes[position])
                     position += 1
                 }
 
+                guard position < bytes.count else { continue }
                 var byteLength = Int(bytes[position])
                 position += 1
                 if byteLength & 0x80 != 0 {
+                    guard position < bytes.count else { continue }
                     byteLength = ((byteLength & 0x7F) << 8) | Int(bytes[position])
                     position += 1
                 }
@@ -228,14 +245,16 @@ enum BinaryXML {
                 guard position + byteLength <= bytes.count else { continue }
                 result.append(String(decoding: bytes[position..<(position + byteLength)], as: UTF8.self))
             } else {
+                guard position + 1 < bytes.count else { continue }
                 var length = Int(readUInt16(bytes, position))
                 position += 2
                 if length & 0x8000 != 0 {
+                    guard position + 1 < bytes.count else { continue }
                     length = ((length & 0x7FFF) << 16) | Int(readUInt16(bytes, position))
                     position += 2
                 }
 
-                guard position + length * 2 <= bytes.count else { continue }
+                guard length >= 0, length <= (bytes.count - position) / 2 else { continue }
                 var units: [UInt16] = []
                 units.reserveCapacity(length)
                 for _ in 0..<length {

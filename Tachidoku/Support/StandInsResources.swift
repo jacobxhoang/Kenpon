@@ -249,8 +249,9 @@ extension VirtualMachine {
             }
             register("\(owner).skip(J)J") { vm, args in
                 let source = vm.stream(args, 0, "skip")
-                let wanted = Int(vm.long(args, 1))
-                let taken = min(wanted, max(source.data.count - source.offset, 0))
+                let wanted = max(Int(vm.long(args, 1)), 0)
+                let available = max(source.data.count - source.offset, 0)
+                let taken = min(wanted, available)
                 source.offset += taken
                 return .long(Int64(taken))
             }
@@ -305,16 +306,18 @@ extension VirtualMachine {
     }
 
     func readInto(_ source: NativeSource, _ array: HeapArray, at offset: Int, upTo count: Int) -> RuntimeValue {
-        let available = max(source.data.count - source.offset, 0)
+        let sourceStart = min(max(source.offset, 0), source.data.count)
+        let available = source.data.count - sourceStart
         if available == 0 { return .int(-1) }
-        let room = max(array.words.count - max(offset, 0), 0)
+        let start = max(offset, 0)
+        let room = max(array.words.count - start, 0)
         let taken = min(min(count, room), available)
         if taken <= 0 { return .int(0) }
-        let bytes = source.data[source.offset..<(source.offset + taken)]
+        let bytes = source.data[sourceStart..<(sourceStart + taken)]
         for (position, byte) in bytes.enumerated() {
-            array.words[offset + position] = UInt32(byte)
+            array.words[start + position] = UInt32(byte)
         }
-        source.offset += taken
+        source.offset = sourceStart + taken
         return .int(Int32(taken))
     }
 
@@ -530,7 +533,7 @@ extension VirtualMachine {
                 let path = vm.payload(at: vm.handle(args, 0), as: NativeFile.self)?.path ?? ""
                 let attributes = try? FileManager.default.attributesOfItem(atPath: path)
                 let date = attributes?[.modificationDate] as? Date
-                return .long(date.map { Int64($0.timeIntervalSince1970 * 1000) } ?? 0)
+                return .long(date.map { javaInt64($0.timeIntervalSince1970 * 1000) } ?? 0)
             }
             register("\(owner).mkdirs()Z") { vm, args in
                 let path = vm.payload(at: vm.handle(args, 0), as: NativeFile.self)?.path ?? ""

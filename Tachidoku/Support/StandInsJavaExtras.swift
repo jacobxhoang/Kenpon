@@ -43,6 +43,9 @@ final class NativeByteBuffer {
         max(limit - position, 0)
     }
 
+    /// Explicit writes beyond this length are dropped instead of allocating gigabytes.
+    static let maxLength = 16_000_000
+
     func readByte(at index: Int) -> UInt8 {
         guard data.indices.contains(index) else { return 0 }
         return data[data.startIndex + index]
@@ -50,12 +53,12 @@ final class NativeByteBuffer {
 
     func readBytes(at index: Int, count: Int) -> Data {
         guard count > 0, index >= 0, index < data.count else { return Data() }
-        let end = min(index + count, data.count)
+        let end = index + min(count, data.count - index)
         return data.subdata(in: index..<end)
     }
 
     func writeByte(_ byte: UInt8, at index: Int) {
-        guard index >= 0 else { return }
+        guard index >= 0, index < Self.maxLength else { return }
         if index < data.count {
             data[index] = byte
         } else {
@@ -391,10 +394,16 @@ extension VirtualMachine {
         }
         register("java.nio.ByteBuffer.allocate(I)Ljava/nio/ByteBuffer;") { vm, args in
             let count = max(Int(vm.int(args, 0)), 0)
+            guard count <= NativeByteBuffer.maxLength else {
+                throw InterpreterError.javaException("OutOfMemoryError: buffer is too large")
+            }
             return .object(vm.allocateForeign("java.nio.ByteBuffer", NativeByteBuffer(Data(count: count))))
         }
         register("java.nio.ByteBuffer.allocateDirect(I)Ljava/nio/ByteBuffer;") { vm, args in
             let count = max(Int(vm.int(args, 0)), 0)
+            guard count <= NativeByteBuffer.maxLength else {
+                throw InterpreterError.javaException("OutOfMemoryError: buffer is too large")
+            }
             return .object(vm.allocateForeign("java.nio.ByteBuffer", NativeByteBuffer(Data(count: count))))
         }
         register("java.nio.ByteBuffer.order(Ljava/nio/ByteOrder;)Ljava/nio/ByteBuffer;") { vm, args in
@@ -510,9 +519,9 @@ extension VirtualMachine {
         register("java.nio.ByteBuffer.put([BII)Ljava/nio/ByteBuffer;") { vm, args in
             if let buffer = vm.payload(at: vm.handle(args, 0), as: NativeByteBuffer.self) {
                 let source = self.readArray(vm, vm.handle(args, 1))
-                let offset = Int(vm.int(args, 2))
-                let length = Int(vm.int(args, 3))
-                let slice = Array(source.dropFirst(offset).prefix(max(length, 0)))
+                let offset = max(Int(vm.int(args, 2)), 0)
+                let length = max(Int(vm.int(args, 3)), 0)
+                let slice = Array(source.dropFirst(offset).prefix(length))
                 buffer.writeBytes(slice, at: buffer.position)
                 buffer.position += slice.count
             }
@@ -715,7 +724,7 @@ extension VirtualMachine {
         register("kotlin.ranges.RangesKt.until(JJ)Lkotlin/ranges/LongRange;") { vm, args in
             let first = vm.long(args, 0)
             let end = vm.long(args, 2)
-            return .object(vm.allocateForeign("kotlin.ranges.LongRange", NativeLongRange(first: first, last: end - 1)))
+            return .object(vm.allocateForeign("kotlin.ranges.LongRange", NativeLongRange(first: first, last: end &- 1)))
         }
         register("kotlin.ranges.LongRange.getFirst()J") { vm, args in
             .long(vm.payload(at: vm.handle(args, 0), as: NativeLongRange.self)?.first ?? 0)

@@ -320,14 +320,16 @@ struct DexFile {
             position = value.next
         }
 
-        let staticFields = counts[0]
-        let instanceFields = counts[1]
-        let directMethods = counts[2]
-        let virtualMethods = counts[3]
+        let staticFields = min(counts[0], reader.count)
+        let instanceFields = min(counts[1], reader.count)
+        let directMethods = min(counts[2], reader.count)
+        let virtualMethods = min(counts[3], reader.count)
 
         // Encoded fields carry two uleb128 values each; they are not needed here.
         for _ in 0..<(staticFields + instanceFields) {
+            guard position < reader.count else { break }
             position = reader.uleb128(at: position).next
+            guard position < reader.count else { break }
             position = reader.uleb128(at: position).next
         }
 
@@ -337,6 +339,7 @@ struct DexFile {
         for count in [directMethods, virtualMethods] {
             var methodIndex = -1
             for _ in 0..<count {
+                guard position < reader.count else { break }
                 let difference = reader.uleb128(at: position)
                 position = difference.next
                 let accessFlags = reader.uleb128(at: position)
@@ -394,14 +397,21 @@ struct DexFile {
         guard handlersStart < reader.count else { return [] }
 
         var lists: [Int: [(type: String?, address: Int)]] = [:]
-        var position = reader.uleb128(at: handlersStart).next
-        let listCount = Int(reader.uleb128(at: handlersStart).value)
+        let first = reader.uleb128(at: handlersStart)
+        var position = first.next
+        let remainingBytes = max(reader.count - handlersStart, 0)
+        let listCount = min(Int(first.value), remainingBytes)
         for _ in 0..<listCount {
+            guard position < reader.count else { break }
             let listOffset = position - handlersStart
             let size = Self.sleb128(reader, at: position)
             position = size.next
             var handlers: [(type: String?, address: Int)] = []
-            for _ in 0..<abs(size.value) {
+            let magnitude = size.value == Int.min ? Int.max : abs(size.value)
+            let maximumHandlers = max((reader.count - position) / 2 + 1, 0)
+            let handlerCount = min(magnitude, maximumHandlers)
+            for _ in 0..<handlerCount {
+                guard position < reader.count else { break }
                 let typeIndex = reader.uleb128(at: position)
                 position = typeIndex.next
                 let address = reader.uleb128(at: position)
@@ -409,7 +419,7 @@ struct DexFile {
                 let type = Int(typeIndex.value) < types.count ? types[Int(typeIndex.value)] : nil
                 handlers.append((type, Int(address.value)))
             }
-            if size.value <= 0 {
+            if size.value <= 0, position < reader.count {
                 let catchAll = reader.uleb128(at: position)
                 position = catchAll.next
                 handlers.append((nil, Int(catchAll.value)))
@@ -432,14 +442,14 @@ struct DexFile {
         var result: Int64 = 0
         var shift: Int64 = 0
         var position = offset
-        while position < reader.count {
+        while position < reader.count, shift < 64 {
             let byte = reader.byte(position)
             position += 1
             result |= Int64(byte & 0x7F) << shift
             shift += 7
             if byte & 0x80 == 0 {
                 if shift < 64, byte & 0x40 != 0 {
-                    result |= -(1 << shift)
+                    result |= Int64(bitPattern: UInt64.max << UInt64(shift))
                 }
                 break
             }

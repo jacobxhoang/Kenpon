@@ -124,6 +124,16 @@ struct PagedSpreadView: View {
                 } else {
                     pannable(size: geometry.size)
                         .transition(.opacity)
+                    if canPan(in: geometry.size) {
+                        PagePanGesture(
+                            onChanged: { translation in
+                                applyPan(translation, in: geometry.size, ending: false)
+                            },
+                            onEnded: { translation in
+                                applyPan(translation, in: geometry.size, ending: true)
+                            }
+                        )
+                    }
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
@@ -223,19 +233,12 @@ struct PagedSpreadView: View {
         resetZoomForLayout(containerSize)
     }
 
-    @ViewBuilder
     private func pannable(size: CGSize) -> some View {
-        let content = spread(in: size)
+        spread(in: size)
             .frame(width: size.width, height: size.height)
             .scaleEffect(zoom)
             .offset(offset)
             .contentShape(Rectangle())
-
-        if canPan(in: size) {
-            content.gesture(dragGesture(in: size))
-        } else {
-            content
-        }
     }
 
     private func canPan(in size: CGSize) -> Bool {
@@ -365,19 +368,19 @@ struct PagedSpreadView: View {
         onZoom(initial > 1.01)
     }
 
-    private func dragGesture(in size: CGSize) -> some Gesture {
-        DragGesture()
-            .onChanged { value in
-                offset = CGSize(
-                    width: baseOffset.width + value.translation.width,
-                    height: baseOffset.height + value.translation.height
-                )
-            }
-            .onEnded { _ in
-                let clamped = clamp(offset, in: size, scale: zoom)
-                offset = clamped
-                baseOffset = clamped
-            }
+    private func applyPan(_ translation: CGSize, in size: CGSize, ending: Bool) {
+        let proposed = CGSize(
+            width: baseOffset.width + translation.width,
+            height: baseOffset.height + translation.height
+        )
+        let clamped = clamp(proposed, in: size, scale: zoom)
+        // Follow the finger without an in-flight animation pulling the page back.
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            offset = clamped
+            if ending { baseOffset = clamped }
+        }
     }
 
     private func clamp(_ offset: CGSize, in size: CGSize, scale: CGFloat) -> CGSize {
@@ -464,6 +467,84 @@ struct PagedSpreadView: View {
         baseZoom = targetZoom
         baseOffset = targetOffset
         onZoom(true)
+    }
+}
+
+/// One-finger panning for a zoomed page. The recognizer sits on a fixed overlay rather
+/// than on the page itself, so the page moving under the finger never disturbs the touch
+/// or its translation: it tracks the finger point for point.
+private struct PagePanGesture: UIViewRepresentable {
+    let onChanged: (CGSize) -> Void
+    let onEnded: (CGSize) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        view.isOpaque = false
+        view.isMultipleTouchEnabled = true
+        let recognizer = UIPanGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handlePan(_:))
+        )
+        recognizer.maximumNumberOfTouches = 1
+        recognizer.cancelsTouchesInView = false
+        recognizer.delaysTouchesBegan = false
+        recognizer.delegate = context.coordinator
+        view.addGestureRecognizer(recognizer)
+        context.coordinator.update(onChanged: onChanged, onEnded: onEnded)
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.update(onChanged: onChanged, onEnded: onEnded)
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        private var onChanged: ((CGSize) -> Void)?
+        private var onEnded: ((CGSize) -> Void)?
+
+        func update(onChanged: @escaping (CGSize) -> Void, onEnded: @escaping (CGSize) -> Void) {
+            self.onChanged = onChanged
+            self.onEnded = onEnded
+        }
+
+        @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
+            guard let view = gesture.view else { return }
+            let translation = gesture.translation(in: view)
+            let delta = CGSize(width: translation.x, height: translation.y)
+            switch gesture.state {
+            case .changed:
+                onChanged?(delta)
+            case .ended, .cancelled, .failed:
+                onEnded?(delta)
+            default:
+                break
+            }
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
+            return pan.numberOfTouches <= 1
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            otherGestureRecognizer is UIPinchGestureRecognizer || otherGestureRecognizer is UIRotationGestureRecognizer
+        }
+
+        /// A rightward drag from the left edge belongs to the reader's swipe back.
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            otherGestureRecognizer is UIScreenEdgePanGestureRecognizer
+        }
     }
 }
 

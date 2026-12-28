@@ -319,7 +319,9 @@ struct AnimePlayerView: View {
     }
 
     private func secondsLeft(in range: SkipRange) -> Int {
-        max(Int((range.timestamp.end - playback.currentTime).rounded(.up)), 0)
+        let remaining = range.timestamp.end - playback.currentTime
+        guard remaining.isFinite, remaining > 0 else { return 0 }
+        return Int(min(remaining.rounded(.up), Double(Int32.max)))
     }
 
     var body: some View {

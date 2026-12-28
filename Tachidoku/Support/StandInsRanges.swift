@@ -310,7 +310,7 @@ extension VirtualMachine {
         register("kotlin.ranges.RangesKt.step(Lkotlin/ranges/IntProgression;I)Lkotlin/ranges/IntProgression;") { vm, args in
             guard let range = try? vm.range(args, 0, "RangesKt.step") else { return .object(0) }
             let step = vm.int(args, 1)
-            let magnitude = abs(step)
+            let magnitude = step == Int32.min ? Int32.max : abs(step)
             let signed = range.step < 0 ? -magnitude : magnitude
             return .object(vm.allocateForeign(
                 "kotlin.ranges.IntProgression",
@@ -319,13 +319,14 @@ extension VirtualMachine {
         }
         register("kotlin.ranges.RangesKt.reversed(Lkotlin/ranges/IntProgression;)Lkotlin/ranges/IntProgression;") { vm, args in
             guard let range = try? vm.range(args, 0, "RangesKt.reversed") else { return .object(0) }
+            let reversedStep: Int32 = range.step == Int32.min ? Int32.max : -range.step
             let count = range.step > 0
                 ? (range.last &- range.first) / range.step
-                : (range.first &- range.last) / -range.step
+                : (range.first &- range.last) / reversedStep
             let lastValue = range.first &+ count * range.step
             return .object(vm.allocateForeign(
                 "kotlin.ranges.IntProgression",
-                NativeRange(first: lastValue, last: range.first, step: -range.step)
+                NativeRange(first: lastValue, last: range.first, step: reversedStep)
             ))
         }
         register("kotlin.ranges.RangesKt.first(Lkotlin/ranges/IntProgression;)I") { vm, args in

@@ -922,7 +922,10 @@ struct AdvancedSettingsView: View {
         var message: String {
             switch self {
             case .clearTracked: return "This removes the tracker links kept for every title. Linked entries on the services stay."
-            case .clearNetworkCache: return "Covers, pages and the network cache are cleared. They are downloaded again when shown."
+            case .clearNetworkCache:
+                let bytes = ImageStore.shared.diskUsage + Int64(URLCache.shared.currentDiskUsage)
+                let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+                return "This action is irreversible. Cached network requests and images will be cleared.\n\nCache size: \(size)"
             case .clearHistory: return "Every title leaves the History list. Reading progress and read marks stay."
             case .clearExcludingLibrary: return "History entries for titles no longer in the library are removed."
             case .migrateHistory: return "Checks the reading history for entries that need moving to the current format."
@@ -996,25 +999,21 @@ struct AdvancedSettingsView: View {
         .navigationTitle("Advanced")
         .settingsForm()
         .onChange(of: store.settings) { store.save() }
-        .confirmationDialog(
+        .alert(
             pending?.title ?? "",
             isPresented: Binding(
                 get: { pending != nil },
                 set: { newValue in if !newValue { pending = nil } }
             ),
-            titleVisibility: .visible
-        ) {
-            if let pending {
-                Button(pending.title, role: pending == .clearNetworkCache || pending == .migrateHistory ? nil : .destructive) {
-                    run(pending)
-                    self.pending = nil
-                }
-                Button("Cancel", role: .cancel) { self.pending = nil }
+            presenting: pending
+        ) { action in
+            Button("Cancel", role: .cancel) { self.pending = nil }
+            Button("Continue", role: action == .migrateHistory ? nil : .destructive) {
+                run(action)
+                self.pending = nil
             }
-        } message: {
-            if let pending {
-                Text(pending.message)
-            }
+        } message: { action in
+            Text(action.message)
         }
     }
 

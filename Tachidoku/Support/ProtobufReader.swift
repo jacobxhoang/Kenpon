@@ -35,7 +35,7 @@ struct ProtobufField {
 
     var integer: Int? {
         guard case .integer(let value) = value else { return nil }
-        return Int(value)
+        return Int(clamping: value)
     }
 
     var fields: [ProtobufField] {
@@ -64,7 +64,7 @@ enum ProtobufReader {
             case 1:
                 result.append(ProtobufField(number: number, value: .fixed(try reader.fixed64())))
             case 2:
-                let length = Int(try reader.varint())
+                let length = Int(clamping: try reader.varint())
                 result.append(ProtobufField(number: number, value: .bytes(try reader.bytes(count: length))))
             case 5:
                 result.append(ProtobufField(number: number, value: .fixed(try reader.fixed32())))
@@ -107,7 +107,7 @@ enum ProtobufReader {
         }
 
         mutating func bytes(count: Int) throws -> [UInt8] {
-            guard count >= 0, position + count <= bytes.count else {
+            guard count >= 0, position >= 0, position <= bytes.count, count <= bytes.count - position else {
                 throw ProtobufError.malformed
             }
             let slice = Array(bytes[position..<(position + count)])

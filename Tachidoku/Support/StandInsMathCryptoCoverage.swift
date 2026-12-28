@@ -100,7 +100,7 @@ extension VirtualMachine {
         return trimmed
     }
 
-    private func coverageScaledDecimal(_ source: String, scale: Int32) -> String {
+    private func coverageScaledDecimal(_ source: String, scale: Int) -> String {
         let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return "0" }
         let negative = text.hasPrefix("-")
@@ -111,15 +111,24 @@ extension VirtualMachine {
             digits = String(digits[..<eIndex])
             exponent = Int(exponentText) ?? 0
         }
-        let scaleAdjustment = Int(scale)
-        let effective = exponent - scaleAdjustment
+        let (rawEffective, overflow) = exponent.subtractingReportingOverflow(scale)
+        // A scale like Int32.min would ask for billions of zeros; keep the value bounded.
+        let cap = 100_000
+        guard !overflow, rawEffective >= -cap, rawEffective <= cap else {
+            return (negative ? "-" : "") + digits
+        }
+        let effective = rawEffective
         if let dot = digits.firstIndex(of: ".") {
             let fraction = digits.distance(from: dot, to: digits.endIndex) - 1
             digits.remove(at: dot)
             let newFraction = fraction - effective
+            guard newFraction >= -cap, newFraction <= cap else {
+                return (negative ? "-" : "") + digits
+            }
             if newFraction >= 0 {
                 if newFraction > 0 {
-                    while digits.count <= newFraction { digits = "0" + digits }
+                    let padding = max(newFraction - digits.count + 1, 0)
+                    if padding > 0 { digits = String(repeating: "0", count: padding) + digits }
                     let cut = digits.index(digits.endIndex, offsetBy: -newFraction)
                     digits.insert(".", at: cut)
                 }
@@ -175,7 +184,10 @@ extension VirtualMachine {
         }
         register("\(decimal).<init>(Ljava/math/BigInteger;I)V") { vm, args in
             guard vm.handle(args, 0) != 0 else { throw InterpreterError.nullReference("BigDecimal.<init>") }
-            let text = vm.coverageScaledDecimal(vm.coverageBigIntegerText(vm.handle(args, 1)), scale: vm.int(args, 2))
+            let text = vm.coverageScaledDecimal(
+                vm.coverageBigIntegerText(vm.handle(args, 1)),
+                scale: Int(vm.int(args, 2))
+            )
             vm.foreign[vm.handle(args, 0)] = vm.coverageDecimal(text)
             return .void
         }
@@ -185,7 +197,10 @@ extension VirtualMachine {
             return .void
         }
         register("\(decimal).<init>(Ljava/math/BigInteger;ILjava/math/MathContext;)V") { vm, args in
-            let text = vm.coverageScaledDecimal(vm.coverageBigIntegerText(vm.handle(args, 1)), scale: vm.int(args, 2))
+            let text = vm.coverageScaledDecimal(
+                vm.coverageBigIntegerText(vm.handle(args, 1)),
+                scale: Int(vm.int(args, 2))
+            )
             vm.foreign[vm.handle(args, 0)] = vm.coverageDecimal(text)
             return .void
         }
@@ -210,7 +225,10 @@ extension VirtualMachine {
             .object(vm.allocateForeign(decimal, NativeDecimal(String(vm.long(args, 0)))))
         }
         register("\(decimal).valueOf(JI)Ljava/math/BigDecimal;") { vm, args in
-            let text = vm.coverageScaledDecimal(String(vm.long(args, 0)), scale: vm.int(args, 2) == 0 ? 0 : -vm.int(args, 2))
+            let text = vm.coverageScaledDecimal(
+                String(vm.long(args, 0)),
+                scale: vm.int(args, 2) == 0 ? 0 : -Int(vm.int(args, 2))
+            )
             return .object(vm.allocateForeign(decimal, NativeDecimal(text)))
         }
         register("\(decimal).valueOf(D)Ljava/math/BigDecimal;") { vm, args in
@@ -312,11 +330,11 @@ extension VirtualMachine {
         }
         register("\(decimal).movePointLeft(I)Ljava/math/BigDecimal;") { vm, args in
             let text = vm.payload(at: vm.handle(args, 0), as: NativeDecimal.self)?.text ?? "0"
-            return .object(vm.allocateForeign(decimal, NativeDecimal(vm.coverageScaledDecimal(text, scale: vm.int(args, 1)))))
+            return .object(vm.allocateForeign(decimal, NativeDecimal(vm.coverageScaledDecimal(text, scale: Int(vm.int(args, 1))))))
         }
         register("\(decimal).movePointRight(I)Ljava/math/BigDecimal;") { vm, args in
             let text = vm.payload(at: vm.handle(args, 0), as: NativeDecimal.self)?.text ?? "0"
-            return .object(vm.allocateForeign(decimal, NativeDecimal(vm.coverageScaledDecimal(text, scale: -vm.int(args, 1)))))
+            return .object(vm.allocateForeign(decimal, NativeDecimal(vm.coverageScaledDecimal(text, scale: -Int(vm.int(args, 1))))))
         }
         register("\(decimal).floatValue()F") { vm, args in
             let value = vm.payload(at: vm.handle(args, 0), as: NativeDecimal.self)?.value ?? 0
@@ -399,7 +417,15 @@ extension VirtualMachine {
         }
         register("\(integer).pow(I)Ljava/math/BigInteger;") { vm, args in
             guard let value = operand(vm, args, 0) else { throw InterpreterError.malformed("BigInteger.pow") }
-            return .object(vm.allocateForeign(integer, value.power(Int(vm.int(args, 1)))))
+            let exponent = Int(vm.int(args, 1))
+            guard exponent >= 0 else {
+                throw InterpreterError.javaException("ArithmeticException: Negative exponent")
+            }
+            if exponent > 0, !value.isZero,
+               value.bitLength > NativeBigInteger.maxBits / exponent {
+                throw InterpreterError.javaException("ArithmeticException: BigInteger result is too large")
+            }
+            return .object(vm.allocateForeign(integer, value.power(exponent)))
         }
         register("\(integer).compareTo(Ljava/math/BigInteger;)I") { vm, args in
             guard let left = operand(vm, args, 0), let right = operand(vm, args, 1) else { return .int(0) }
@@ -407,7 +433,11 @@ extension VirtualMachine {
         }
         register("\(integer).shiftLeft(I)Ljava/math/BigInteger;") { vm, args in
             guard let value = operand(vm, args, 0) else { return .object(0) }
-            return .object(vm.allocateForeign(integer, value.shiftedLeft(Int(vm.int(args, 1)))))
+            let distance = Int(vm.int(args, 1))
+            if distance > 0, !value.isZero, distance > NativeBigInteger.maxBits - value.bitLength {
+                throw InterpreterError.javaException("ArithmeticException: BigInteger result is too large")
+            }
+            return .object(vm.allocateForeign(integer, value.shiftedLeft(distance)))
         }
         register("\(integer).shiftRight(I)Ljava/math/BigInteger;") { vm, args in
             guard let value = operand(vm, args, 0) else { return .object(0) }

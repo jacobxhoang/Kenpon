@@ -10,6 +10,31 @@
 
 import Foundation
 
+/// Saturating time arithmetic: java.time reports overflow as an exception an extension can
+/// catch, but a Swift trap would bring the whole interpreter down.
+private func timeSaturatedAdd(_ lhs: Int64, _ rhs: Int64) -> Int64 {
+    let (result, overflow) = lhs.addingReportingOverflow(rhs)
+    if !overflow { return result }
+    return rhs >= 0 ? Int64.max : Int64.min
+}
+
+private func timeSaturatedSubtract(_ lhs: Int64, _ rhs: Int64) -> Int64 {
+    let (result, overflow) = lhs.subtractingReportingOverflow(rhs)
+    if !overflow { return result }
+    return rhs >= 0 ? Int64.min : Int64.max
+}
+
+private func timeSaturatedMultiply(_ lhs: Int64, _ rhs: Int64) -> Int64 {
+    let (result, overflow) = lhs.multipliedReportingOverflow(by: rhs)
+    if !overflow { return result }
+    if lhs == 0 || rhs == 0 { return 0 }
+    return (lhs < 0) != (rhs < 0) ? Int64.min : Int64.max
+}
+
+private func timeClampedAmount(_ amount: Int64) -> Int {
+    Int(clamping: Swift.min(Swift.max(amount, -1_000_000_000), 1_000_000_000))
+}
+
 // MARK: - Payloads
 
 final class NativeDate {
@@ -293,6 +318,9 @@ enum TimeZones {
             }
         }
 
+        guard hours >= 0, hours <= 18, minutes >= 0, minutes <= 59, seconds >= 0, seconds <= 59 else {
+            return nil
+        }
         let total = sign * (hours * 3600 + minutes * 60 + seconds)
         return NativeZone(offsetText(total), fixedSeconds: total)
     }
@@ -301,7 +329,7 @@ enum TimeZones {
     static func offsetText(_ seconds: Int) -> String {
         if seconds == 0 { return "Z" }
         let sign = seconds < 0 ? "-" : "+"
-        let magnitude = Swift.abs(seconds)
+        let magnitude = seconds == Int.min ? Int.max : Swift.abs(seconds)
         let hours = magnitude / 3600
         let minutes = (magnitude % 3600) / 60
         let remainder = magnitude % 60
@@ -446,7 +474,7 @@ enum TimePattern {
             date = iso.date(from: trimmed)
         }
         if let date {
-            let millis = Int64((date.timeIntervalSince1970 * 1000).rounded())
+            let millis = javaInt64((date.timeIntervalSince1970 * 1000).rounded())
             var value = ParsedTime()
             value.fields = TimeMath.fields(fromMillis: millis, offsetSeconds: 0)
             value.offsetSeconds = 0
@@ -1096,7 +1124,7 @@ extension VirtualMachine {
 
     private func installClockStandIns() {
         register("java.lang.System.currentTimeMillis()J") { _, _ in
-            .long(Int64((Date().timeIntervalSince1970 * 1000).rounded()))
+            .long(javaInt64((Date().timeIntervalSince1970 * 1000).rounded()))
         }
         register("java.lang.System.nanoTime()J") { _, _ in
             .long(Int64(ProcessInfo.processInfo.systemUptime * 1_000_000_000))
@@ -1238,19 +1266,19 @@ extension VirtualMachine {
 
         for owner in ["java.util.Calendar", "java.util.GregorianCalendar"] {
             register("\(owner).getInstance()Ljava/util/Calendar;") { vm, _ in
-                vm.calendarHandle(millis: Int64((Date().timeIntervalSince1970 * 1000).rounded()))
+                vm.calendarHandle(millis: javaInt64((Date().timeIntervalSince1970 * 1000).rounded()))
             }
             register("\(owner).getInstance(Ljava/util/TimeZone;)Ljava/util/Calendar;") { vm, args in
                 let zone = (try? vm.timeZoneValue(args, 0, "Calendar.getInstance")) ?? NativeZone("UTC", fixedSeconds: 0)
-                return vm.calendarHandle(millis: Int64((Date().timeIntervalSince1970 * 1000).rounded()), zone: zone)
+                return vm.calendarHandle(millis: javaInt64((Date().timeIntervalSince1970 * 1000).rounded()), zone: zone)
             }
             register("\(owner).getInstance(Ljava/util/Locale;)Ljava/util/Calendar;") { vm, _ in
-                vm.calendarHandle(millis: Int64((Date().timeIntervalSince1970 * 1000).rounded()))
+                vm.calendarHandle(millis: javaInt64((Date().timeIntervalSince1970 * 1000).rounded()))
             }
             register("\(owner).<init>()V") { vm, args in
                 guard vm.handle(args, 0) != 0 else { throw InterpreterError.nullReference("Calendar.<init>") }
                 vm.foreign[vm.handle(args, 0)] = NativeCalendar(
-                    millis: Int64((Date().timeIntervalSince1970 * 1000).rounded()),
+                    millis: javaInt64((Date().timeIntervalSince1970 * 1000).rounded()),
                     zone: NativeZone(TimeZone.current.identifier, fixedSeconds: TimeZone.current.secondsFromGMT())
                 )
                 return .void
@@ -1368,7 +1396,7 @@ extension VirtualMachine {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = calendar.zone.timeZone
         let date = TimeMath.date(from: fields, calendar: cal)
-        calendar.millis = Int64((date.timeIntervalSince1970 * 1000).rounded())
+        calendar.millis = javaInt64((date.timeIntervalSince1970 * 1000).rounded())
     }
 
     private func calendarField(_ calendar: NativeCalendar, _ field: Int) -> Int32 {
@@ -1378,37 +1406,37 @@ extension VirtualMachine {
         let fields = calendarFields(calendar)
         switch field {
         case 0:
-            return Int32(cal.component(.era, from: date))
+            return Int32(clamping: cal.component(.era, from: date))
         case 1:
-            return Int32(fields.year)
+            return Int32(clamping: fields.year)
         case 2:
-            return Int32(fields.month - 1)
+            return Int32(clamping: fields.month - 1)
         case 3:
-            return Int32(cal.component(.weekOfYear, from: date))
+            return Int32(clamping: cal.component(.weekOfYear, from: date))
         case 4:
-            return Int32(cal.component(.weekOfMonth, from: date))
+            return Int32(clamping: cal.component(.weekOfMonth, from: date))
         case 5:
-            return Int32(fields.day)
+            return Int32(clamping: fields.day)
         case 6:
-            return Int32(cal.ordinality(of: .day, in: .year, for: date) ?? 1)
+            return Int32(clamping: cal.ordinality(of: .day, in: .year, for: date) ?? 1)
         case 7:
-            return Int32(cal.component(.weekday, from: date))
+            return Int32(clamping: cal.component(.weekday, from: date))
         case 9:
             return fields.hour < 12 ? 0 : 1
         case 10:
-            return Int32(fields.hour % 12)
+            return Int32(clamping: fields.hour % 12)
         case 11:
-            return Int32(fields.hour)
+            return Int32(clamping: fields.hour)
         case 12:
-            return Int32(fields.minute)
+            return Int32(clamping: fields.minute)
         case 13:
-            return Int32(fields.second)
+            return Int32(clamping: fields.second)
         case 14:
-            return Int32(fields.nanos / 1_000_000)
+            return Int32(clamping: fields.nanos / 1_000_000)
         case 15:
-            return Int32(calendar.zone.offsetSeconds(at: date) * 1000)
+            return Int32(clamping: calendar.zone.offsetSeconds(at: date) * 1000)
         case 16:
-            return Int32(calendar.zone.timeZone.daylightSavingTimeOffset(for: date) * 1000)
+            return javaInt32(calendar.zone.timeZone.daylightSavingTimeOffset(for: date) * 1000)
         default:
             return 0
         }
@@ -1430,9 +1458,9 @@ extension VirtualMachine {
         default: unit = nil
         }
         if let unit, let moved = cal.date(byAdding: unit, value: amount, to: date) {
-            calendar.millis = Int64((moved.timeIntervalSince1970 * 1000).rounded())
+            calendar.millis = javaInt64((moved.timeIntervalSince1970 * 1000).rounded())
         } else if field == 14 {
-            calendar.millis += Int64(amount)
+            calendar.millis = timeSaturatedAdd(calendar.millis, Int64(amount))
         }
     }
 
@@ -1441,7 +1469,7 @@ extension VirtualMachine {
     private func installDateStandIns() {
         register("java.util.Date.<init>()V") { vm, args in
             guard vm.handle(args, 0) != 0 else { throw InterpreterError.nullReference("Date.<init>") }
-            vm.foreign[vm.handle(args, 0)] = NativeDate(millis: Int64((Date().timeIntervalSince1970 * 1000).rounded()))
+            vm.foreign[vm.handle(args, 0)] = NativeDate(millis: javaInt64((Date().timeIntervalSince1970 * 1000).rounded()))
             return .void
         }
         register("java.util.Date.<init>(J)V") { vm, args in
@@ -1631,6 +1659,9 @@ extension VirtualMachine {
             }
             register("\(owner).nextBytes(I)[B") { vm, args in
                 let count = Swift.max(Int(vm.int(args, 1)), 0)
+                guard count <= 16_000_000 else {
+                    throw InterpreterError.javaException("OutOfMemoryError: requested array is too large")
+                }
                 var generator = SystemRandomNumberGenerator()
                 var bytes: [UInt32] = []
                 bytes.reserveCapacity(count)
@@ -1761,6 +1792,10 @@ extension VirtualMachine {
         register("java.time.ZoneOffset.ofHoursMinutes(II)Ljava/time/ZoneOffset;") { vm, args in
             let hours = Int(vm.int(args, 0))
             let minutes = Int(vm.int(args, 1))
+            guard (-18...18).contains(hours), (-59...59).contains(minutes),
+                  hours == 0 || minutes == 0 || (hours < 0) == (minutes < 0) else {
+                throw InterpreterError.javaException("DateTimeException: Zone offset hours/minutes out of range")
+            }
             let sign = hours < 0 || minutes < 0 ? -1 : 1
             let total = sign * (abs(hours) * 3600 + abs(minutes) * 60)
             return .object(vm.allocateForeign("java.time.ZoneOffset", NativeZone(TimeZones.offsetText(total), fixedSeconds: total)))
@@ -1769,12 +1804,21 @@ extension VirtualMachine {
             let hours = Int(vm.int(args, 0))
             let minutes = Int(vm.int(args, 1))
             let seconds = Int(vm.int(args, 2))
+            guard (-18...18).contains(hours), (-59...59).contains(minutes), (-59...59).contains(seconds) else {
+                throw InterpreterError.javaException("DateTimeException: Zone offset hours/minutes/seconds out of range")
+            }
             let sign = hours < 0 || minutes < 0 || seconds < 0 ? -1 : 1
             let total = sign * (abs(hours) * 3600 + abs(minutes) * 60 + abs(seconds))
+            guard abs(total) <= 18 * 3600 else {
+                throw InterpreterError.javaException("DateTimeException: Zone offset total out of range")
+            }
             return .object(vm.allocateForeign("java.time.ZoneOffset", NativeZone(TimeZones.offsetText(total), fixedSeconds: total)))
         }
         register("java.time.ZoneOffset.ofTotalSeconds(I)Ljava/time/ZoneOffset;") { vm, args in
             let total = Int(vm.int(args, 0))
+            guard abs(total) <= 18 * 3600 else {
+                throw InterpreterError.javaException("DateTimeException: Zone offset total out of range")
+            }
             return .object(vm.allocateForeign("java.time.ZoneOffset", NativeZone(TimeZones.offsetText(total), fixedSeconds: total)))
         }
         register("java.time.ZoneOffset.getTotalSeconds()I") { vm, args in
@@ -1831,18 +1875,21 @@ extension VirtualMachine {
     func chronoFieldValue(_ value: NativeTemporal, field: String) -> Int64? {
         let fields = value.readableFields
         let hour = fields.hour, minute = fields.minute, second = fields.second, nanos = fields.nanos
-        let secondOfDay = Int64(hour * 3600 + minute * 60 + second)
+        let secondOfDay = timeSaturatedAdd(
+            timeSaturatedAdd(timeSaturatedMultiply(Int64(hour), 3600), timeSaturatedMultiply(Int64(minute), 60)),
+            Int64(second)
+        )
         switch field {
         case "NANO_OF_SECOND": return Int64(nanos)
-        case "NANO_OF_DAY": return secondOfDay * 1_000_000_000 + Int64(nanos)
+        case "NANO_OF_DAY": return timeSaturatedAdd(timeSaturatedMultiply(secondOfDay, 1_000_000_000), Int64(nanos))
         case "MICRO_OF_SECOND": return Int64(nanos / 1_000)
-        case "MICRO_OF_DAY": return secondOfDay * 1_000_000 + Int64(nanos / 1_000)
+        case "MICRO_OF_DAY": return timeSaturatedAdd(timeSaturatedMultiply(secondOfDay, 1_000_000), Int64(nanos / 1_000))
         case "MILLI_OF_SECOND": return Int64(nanos / 1_000_000)
-        case "MILLI_OF_DAY": return secondOfDay * 1_000 + Int64(nanos / 1_000_000)
+        case "MILLI_OF_DAY": return timeSaturatedAdd(timeSaturatedMultiply(secondOfDay, 1_000), Int64(nanos / 1_000_000))
         case "SECOND_OF_MINUTE": return Int64(second)
         case "SECOND_OF_DAY": return secondOfDay
         case "MINUTE_OF_HOUR": return Int64(minute)
-        case "MINUTE_OF_DAY": return Int64(hour * 60 + minute)
+        case "MINUTE_OF_DAY": return timeSaturatedAdd(timeSaturatedMultiply(Int64(hour), 60), Int64(minute))
         case "HOUR_OF_AMPM": return Int64(hour % 12)
         case "CLOCK_HOUR_OF_AMPM": return Int64(hour % 12 == 0 ? 12 : hour % 12)
         case "HOUR_OF_DAY": return Int64(hour)
@@ -1857,7 +1904,7 @@ extension VirtualMachine {
         case "ALIGNED_WEEK_OF_MONTH": return Int64((fields.day - 1) / 7 + 1)
         case "ALIGNED_WEEK_OF_YEAR": return Int64((Int(dayOfYear(fields)) - 1) / 7 + 1)
         case "MONTH_OF_YEAR": return Int64(fields.month)
-        case "PROLEPTIC_MONTH": return Int64(fields.year) * 12 + Int64(fields.month) - 1
+        case "PROLEPTIC_MONTH": return timeSaturatedSubtract(timeSaturatedAdd(timeSaturatedMultiply(Int64(fields.year), 12), Int64(fields.month)), 1)
         case "YEAR_OF_ERA": return Int64(fields.year <= 0 ? 1 - fields.year : fields.year)
         case "YEAR": return Int64(fields.year)
         case "ERA": return fields.year <= 0 ? 0 : 1
@@ -1985,6 +2032,7 @@ extension VirtualMachine {
     }
 
     func shiftTemporal(_ value: NativeTemporal, unit: Calendar.Component, amount: Int) -> RuntimeValue {
+        let calendarAmount = Swift.min(Swift.max(amount, -1_000_000_000), 1_000_000_000)
         switch value.kind {
         case .instant:
             let seconds: Int64
@@ -1995,14 +2043,15 @@ extension VirtualMachine {
             case .second: seconds = 1
             default: seconds = 86_400
             }
-            let moved = value.epochMillis + Int64(amount) * seconds * 1000
+            let delta = timeSaturatedMultiply(timeSaturatedMultiply(Int64(amount), seconds), 1000)
+            let moved = timeSaturatedAdd(value.epochMillis, delta)
             return .object(temporalHandle(.instant, value.fields, epochMillis: moved))
         case .zoned:
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = value.zone?.timeZone ?? TimeZone(secondsFromGMT: 0) ?? TimeZone.current
             let date = TimeMath.date(from: value.fields, calendar: calendar)
-            let moved = calendar.date(byAdding: unit, value: amount, to: date) ?? date
-            let millis = Int64((moved.timeIntervalSince1970 * 1000).rounded())
+            let moved = calendar.date(byAdding: unit, value: calendarAmount, to: date) ?? date
+            let millis = javaInt64((moved.timeIntervalSince1970 * 1000).rounded())
             let fields = TimeMath.fields(fromMillis: millis, calendar: calendar)
             let zone = value.zone ?? NativeZone("UTC", fixedSeconds: 0)
             return .object(temporalHandle(.zoned, fields, zone: zone, offsetSeconds: zone.fixedSeconds ?? 0))
@@ -2010,8 +2059,8 @@ extension VirtualMachine {
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? TimeZone.current
             let date = TimeMath.date(from: value.fields, calendar: calendar)
-            let moved = calendar.date(byAdding: unit, value: amount, to: date) ?? date
-            let millis = Int64((moved.timeIntervalSince1970 * 1000).rounded())
+            let moved = calendar.date(byAdding: unit, value: calendarAmount, to: date) ?? date
+            let millis = javaInt64((moved.timeIntervalSince1970 * 1000).rounded())
             let fields = TimeMath.fields(fromMillis: millis, offsetSeconds: 0)
             switch value.kind {
             case .date: return .object(temporalHandle(.date, fields))
@@ -2027,44 +2076,44 @@ extension VirtualMachine {
         switch unit {
         case "NANOS":
             if value.kind == .instant {
-                return .object(temporalHandle(.instant, value.fields, epochMillis: value.epochMillis + amount / 1_000_000))
+                return .object(temporalHandle(.instant, value.fields, epochMillis: timeSaturatedAdd(value.epochMillis, amount / 1_000_000)))
             }
-            return shiftTemporal(value, unit: .second, amount: Int(amount / 1_000_000_000))
+            return shiftTemporal(value, unit: .second, amount: timeClampedAmount(amount / 1_000_000_000))
         case "MICROS":
             if value.kind == .instant {
-                return .object(temporalHandle(.instant, value.fields, epochMillis: value.epochMillis + amount / 1_000))
+                return .object(temporalHandle(.instant, value.fields, epochMillis: timeSaturatedAdd(value.epochMillis, amount / 1_000)))
             }
-            return shiftTemporal(value, unit: .second, amount: Int(amount / 1_000_000))
+            return shiftTemporal(value, unit: .second, amount: timeClampedAmount(amount / 1_000_000))
         case "MILLIS":
             if value.kind == .instant {
-                return .object(temporalHandle(.instant, value.fields, epochMillis: value.epochMillis + amount))
+                return .object(temporalHandle(.instant, value.fields, epochMillis: timeSaturatedAdd(value.epochMillis, amount)))
             }
-            return shiftTemporal(value, unit: .second, amount: Int(amount / 1_000))
+            return shiftTemporal(value, unit: .second, amount: timeClampedAmount(amount / 1_000))
         case "SECONDS":
             if value.kind == .instant {
-                return .object(temporalHandle(.instant, value.fields, epochMillis: value.epochMillis + amount * 1000))
+                return .object(temporalHandle(.instant, value.fields, epochMillis: timeSaturatedAdd(value.epochMillis, timeSaturatedMultiply(amount, 1000))))
             }
-            return shiftTemporal(value, unit: .second, amount: Int(amount))
+            return shiftTemporal(value, unit: .second, amount: timeClampedAmount(amount))
         case "MINUTES":
-            return shiftTemporal(value, unit: .minute, amount: Int(amount))
+            return shiftTemporal(value, unit: .minute, amount: timeClampedAmount(amount))
         case "HOURS":
-            return shiftTemporal(value, unit: .hour, amount: Int(amount))
+            return shiftTemporal(value, unit: .hour, amount: timeClampedAmount(amount))
         case "HALF_DAYS":
-            return shiftTemporal(value, unit: .hour, amount: Int(amount) * 12)
+            return shiftTemporal(value, unit: .hour, amount: timeClampedAmount(timeSaturatedMultiply(amount, 12)))
         case "DAYS":
-            return shiftTemporal(value, unit: .day, amount: Int(amount))
+            return shiftTemporal(value, unit: .day, amount: timeClampedAmount(amount))
         case "WEEKS":
-            return shiftTemporal(value, unit: .day, amount: Int(amount) * 7)
+            return shiftTemporal(value, unit: .day, amount: timeClampedAmount(timeSaturatedMultiply(amount, 7)))
         case "MONTHS":
-            return shiftTemporal(value, unit: .month, amount: Int(amount))
+            return shiftTemporal(value, unit: .month, amount: timeClampedAmount(amount))
         case "YEARS":
-            return shiftTemporal(value, unit: .year, amount: Int(amount))
+            return shiftTemporal(value, unit: .year, amount: timeClampedAmount(amount))
         case "DECADES":
-            return shiftTemporal(value, unit: .year, amount: Int(amount) * 10)
+            return shiftTemporal(value, unit: .year, amount: timeClampedAmount(timeSaturatedMultiply(amount, 10)))
         case "CENTURIES":
-            return shiftTemporal(value, unit: .year, amount: Int(amount) * 100)
+            return shiftTemporal(value, unit: .year, amount: timeClampedAmount(timeSaturatedMultiply(amount, 100)))
         case "MILLENNIA":
-            return shiftTemporal(value, unit: .year, amount: Int(amount) * 1000)
+            return shiftTemporal(value, unit: .year, amount: timeClampedAmount(timeSaturatedMultiply(amount, 1000)))
         default:
             return nil
         }
@@ -2093,17 +2142,17 @@ extension VirtualMachine {
 
     private func registerDateGetters(_ owner: String) {
         register("\(owner).getYear()I") { vm, args in
-            .int(Int32(try vm.temporal(args, 0, "\(owner).getYear").readableFields.year))
+            .int(Int32(clamping: try vm.temporal(args, 0, "\(owner).getYear").readableFields.year))
         }
         register("\(owner).getMonthValue()I") { vm, args in
-            .int(Int32(try vm.temporal(args, 0, "\(owner).getMonthValue").readableFields.month))
+            .int(Int32(clamping: try vm.temporal(args, 0, "\(owner).getMonthValue").readableFields.month))
         }
         register("\(owner).getMonth()Ljava/time/Month;") { vm, args in
             let month = try vm.temporal(args, 0, "\(owner).getMonth").readableFields.month
             return .object(vm.monthConstant(month))
         }
         register("\(owner).getDayOfMonth()I") { vm, args in
-            .int(Int32(try vm.temporal(args, 0, "\(owner).getDayOfMonth").readableFields.day))
+            .int(Int32(clamping: try vm.temporal(args, 0, "\(owner).getDayOfMonth").readableFields.day))
         }
         register("\(owner).getDayOfYear()I") { vm, args in
             .int(vm.dayOfYear(try vm.temporal(args, 0, "\(owner).getDayOfYear").readableFields))
@@ -2116,16 +2165,16 @@ extension VirtualMachine {
 
     private func registerTimeGetters(_ owner: String) {
         register("\(owner).getHour()I") { vm, args in
-            .int(Int32(try vm.temporal(args, 0, "\(owner).getHour").readableFields.hour))
+            .int(Int32(clamping: try vm.temporal(args, 0, "\(owner).getHour").readableFields.hour))
         }
         register("\(owner).getMinute()I") { vm, args in
-            .int(Int32(try vm.temporal(args, 0, "\(owner).getMinute").readableFields.minute))
+            .int(Int32(clamping: try vm.temporal(args, 0, "\(owner).getMinute").readableFields.minute))
         }
         register("\(owner).getSecond()I") { vm, args in
-            .int(Int32(try vm.temporal(args, 0, "\(owner).getSecond").readableFields.second))
+            .int(Int32(clamping: try vm.temporal(args, 0, "\(owner).getSecond").readableFields.second))
         }
         register("\(owner).getNano()I") { vm, args in
-            .int(Int32(try vm.temporal(args, 0, "\(owner).getNano").readableFields.nanos))
+            .int(Int32(clamping: try vm.temporal(args, 0, "\(owner).getNano").readableFields.nanos))
         }
     }
 
@@ -2389,13 +2438,13 @@ extension VirtualMachine {
             return .object(vm.temporalHandle(.date, fields))
         }
         register("\(owner).now()\(type)") { vm, _ in
-            let millis = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+            let millis = javaInt64((Date().timeIntervalSince1970 * 1000).rounded())
             let fields = TimeMath.fields(fromMillis: millis, offsetSeconds: TimeZone.current.secondsFromGMT())
             return .object(vm.temporalHandle(.date, fields))
         }
         register("\(owner).now(Ljava/time/ZoneId;)\(type)") { vm, args in
             let zone = (try? vm.timeZoneValue(args, 0, "LocalDate.now")) ?? NativeZone("UTC", fixedSeconds: 0)
-            let millis = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+            let millis = javaInt64((Date().timeIntervalSince1970 * 1000).rounded())
             let offset = zone.fixedSeconds ?? zone.timeZone.secondsFromGMT(for: Date())
             return .object(vm.temporalHandle(.date, TimeMath.fields(fromMillis: millis, offsetSeconds: offset)))
         }
@@ -2539,13 +2588,13 @@ extension VirtualMachine {
             return .object(vm.temporalHandle(.time, fields))
         }
         register("\(owner).now()\(type)") { vm, _ in
-            let millis = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+            let millis = javaInt64((Date().timeIntervalSince1970 * 1000).rounded())
             let fields = TimeMath.fields(fromMillis: millis, offsetSeconds: TimeZone.current.secondsFromGMT())
             return .object(vm.temporalHandle(.time, fields))
         }
         register("\(owner).now(Ljava/time/ZoneId;)\(type)") { vm, args in
             let zone = (try? vm.timeZoneValue(args, 0, "LocalTime.now")) ?? NativeZone("UTC", fixedSeconds: 0)
-            let millis = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+            let millis = javaInt64((Date().timeIntervalSince1970 * 1000).rounded())
             let offset = zone.fixedSeconds ?? zone.timeZone.secondsFromGMT(for: Date())
             return .object(vm.temporalHandle(.time, TimeMath.fields(fromMillis: millis, offsetSeconds: offset)))
         }
@@ -2559,12 +2608,12 @@ extension VirtualMachine {
         }
         register("\(owner).toSecondOfDay()I") { vm, args in
             let fields = try vm.temporal(args, 0, "LocalTime.toSecondOfDay").fields
-            return .int(Int32(fields.hour * 3600 + fields.minute * 60 + fields.second))
+            return .int(Int32(clamping: fields.hour * 3600 + fields.minute * 60 + fields.second))
         }
         register("\(owner).toNanoOfDay()J") { vm, args in
             let fields = try vm.temporal(args, 0, "LocalTime.toNanoOfDay").fields
             let seconds = fields.hour * 3600 + fields.minute * 60 + fields.second
-            return .long(Int64(seconds) * 1_000_000_000 + Int64(fields.nanos))
+            return .long(timeSaturatedAdd(timeSaturatedMultiply(Int64(seconds), 1_000_000_000), Int64(fields.nanos)))
         }
 
         registerTimeGetters(owner)
@@ -2636,18 +2685,18 @@ extension VirtualMachine {
         register("\(owner).ofEpochSecond(JILjava/time/ZoneOffset;)\(type)") { vm, args in
             let seconds = vm.long(args, 0)
             let offset = (try? vm.timeZoneValue(args, 3, "LocalDateTime.ofEpochSecond"))?.fixedSeconds ?? 0
-            let millis = seconds * 1000 + Int64(vm.int(args, 2)) / 1_000_000
+            let millis = timeSaturatedAdd(timeSaturatedMultiply(seconds, 1000), Int64(vm.int(args, 2)) / 1_000_000)
             let fields = TimeMath.fields(fromMillis: millis, offsetSeconds: offset)
             return .object(vm.temporalHandle(.dateTime, fields))
         }
         register("\(owner).now()\(type)") { vm, _ in
-            let millis = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+            let millis = javaInt64((Date().timeIntervalSince1970 * 1000).rounded())
             let fields = TimeMath.fields(fromMillis: millis, offsetSeconds: TimeZone.current.secondsFromGMT())
             return .object(vm.temporalHandle(.dateTime, fields))
         }
         register("\(owner).now(Ljava/time/ZoneId;)\(type)") { vm, args in
             let zone = (try? vm.timeZoneValue(args, 0, "LocalDateTime.now")) ?? NativeZone("UTC", fixedSeconds: 0)
-            let millis = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+            let millis = javaInt64((Date().timeIntervalSince1970 * 1000).rounded())
             let offset = zone.fixedSeconds ?? zone.timeZone.secondsFromGMT(for: Date())
             return .object(vm.temporalHandle(.dateTime, TimeMath.fields(fromMillis: millis, offsetSeconds: offset)))
         }
@@ -2724,12 +2773,12 @@ extension VirtualMachine {
         }
         register("\(owner).now()\(type)") { vm, _ in
             let zone = NativeZone(TimeZone.current.identifier, fixedSeconds: TimeZone.current.secondsFromGMT())
-            let millis = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+            let millis = javaInt64((Date().timeIntervalSince1970 * 1000).rounded())
             return .object(vm.temporalHandle(.zoned, TimeMath.fields(fromMillis: millis, offsetSeconds: zone.fixedSeconds ?? 0), zone: zone, offsetSeconds: zone.fixedSeconds ?? 0))
         }
         register("\(owner).now(Ljava/time/ZoneId;)\(type)") { vm, args in
             let zone = (try? vm.timeZoneValue(args, 0, "ZonedDateTime.now")) ?? NativeZone("UTC", fixedSeconds: 0)
-            let millis = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+            let millis = javaInt64((Date().timeIntervalSince1970 * 1000).rounded())
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = zone.timeZone
             let fields = TimeMath.fields(fromMillis: millis, calendar: calendar)
@@ -2832,13 +2881,13 @@ extension VirtualMachine {
         }
         register("\(owner).now()\(type)") { vm, _ in
             let offset = TimeZone.current.secondsFromGMT()
-            let millis = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+            let millis = javaInt64((Date().timeIntervalSince1970 * 1000).rounded())
             let fields = TimeMath.fields(fromMillis: millis, offsetSeconds: offset)
             return .object(vm.temporalHandle(.offsetDateTime, fields, zone: NativeZone(TimeZones.offsetText(offset), fixedSeconds: offset), offsetSeconds: offset))
         }
         register("\(owner).now(Ljava/time/ZoneId;)\(type)") { vm, args in
             let zone = (try? vm.timeZoneValue(args, 0, "OffsetDateTime.now")) ?? NativeZone("UTC", fixedSeconds: 0)
-            let millis = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+            let millis = javaInt64((Date().timeIntervalSince1970 * 1000).rounded())
             let offset = zone.fixedSeconds ?? zone.timeZone.secondsFromGMT(for: Date())
             let fields = TimeMath.fields(fromMillis: millis, offsetSeconds: offset)
             return .object(vm.temporalHandle(.offsetDateTime, fields, zone: NativeZone(TimeZones.offsetText(offset), fixedSeconds: offset), offsetSeconds: offset))
@@ -2931,15 +2980,15 @@ extension VirtualMachine {
             return try vm.temporalFromParsed(parsed, kind: .instant, fallbackZone: nil, name: "Instant.parse")
         }
         register("\(owner).now()\(type)") { vm, _ in
-            let millis = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+            let millis = javaInt64((Date().timeIntervalSince1970 * 1000).rounded())
             return .object(vm.temporalHandle(.instant, TimeMath.fields(fromMillis: millis, offsetSeconds: 0), epochMillis: millis))
         }
         register("\(owner).ofEpochSecond(J)\(type)") { vm, args in
-            let millis = vm.long(args, 0) * 1000
+            let millis = timeSaturatedMultiply(vm.long(args, 0), 1000)
             return .object(vm.temporalHandle(.instant, TimeMath.fields(fromMillis: millis, offsetSeconds: 0), epochMillis: millis))
         }
         register("\(owner).ofEpochSecond(JJ)\(type)") { vm, args in
-            let millis = vm.long(args, 0) * 1000 + vm.long(args, 2) / 1_000_000
+            let millis = timeSaturatedAdd(timeSaturatedMultiply(vm.long(args, 0), 1000), vm.long(args, 2) / 1_000_000)
             return .object(vm.temporalHandle(.instant, TimeMath.fields(fromMillis: millis, offsetSeconds: 0), epochMillis: millis))
         }
         register("\(owner).ofEpochMilli(J)\(type)") { vm, args in
@@ -2974,37 +3023,37 @@ extension VirtualMachine {
         }
         register("\(owner).plusSeconds(J)\(type)") { vm, args in
             let value = try vm.temporal(args, 0, "Instant.plusSeconds")
-            return .object(vm.temporalHandle(.instant, value.fields, epochMillis: value.epochMillis + vm.long(args, 1) * 1000))
+            return .object(vm.temporalHandle(.instant, value.fields, epochMillis: timeSaturatedAdd(value.epochMillis, timeSaturatedMultiply(vm.long(args, 1), 1000))))
         }
         register("\(owner).minusSeconds(J)\(type)") { vm, args in
             let value = try vm.temporal(args, 0, "Instant.minusSeconds")
-            return .object(vm.temporalHandle(.instant, value.fields, epochMillis: value.epochMillis - vm.long(args, 1) * 1000))
+            return .object(vm.temporalHandle(.instant, value.fields, epochMillis: timeSaturatedSubtract(value.epochMillis, timeSaturatedMultiply(vm.long(args, 1), 1000))))
         }
         register("\(owner).plusMillis(J)\(type)") { vm, args in
             let value = try vm.temporal(args, 0, "Instant.plusMillis")
-            return .object(vm.temporalHandle(.instant, value.fields, epochMillis: value.epochMillis + vm.long(args, 1)))
+            return .object(vm.temporalHandle(.instant, value.fields, epochMillis: timeSaturatedAdd(value.epochMillis, vm.long(args, 1))))
         }
         register("\(owner).minusMillis(J)\(type)") { vm, args in
             let value = try vm.temporal(args, 0, "Instant.minusMillis")
-            return .object(vm.temporalHandle(.instant, value.fields, epochMillis: value.epochMillis - vm.long(args, 1)))
+            return .object(vm.temporalHandle(.instant, value.fields, epochMillis: timeSaturatedSubtract(value.epochMillis, vm.long(args, 1))))
         }
         register("\(owner).plusNanos(J)\(type)") { vm, args in
             let value = try vm.temporal(args, 0, "Instant.plusNanos")
-            return .object(vm.temporalHandle(.instant, value.fields, epochMillis: value.epochMillis + vm.long(args, 1) / 1_000_000))
+            return .object(vm.temporalHandle(.instant, value.fields, epochMillis: timeSaturatedAdd(value.epochMillis, vm.long(args, 1) / 1_000_000)))
         }
         register("\(owner).minusNanos(J)\(type)") { vm, args in
             let value = try vm.temporal(args, 0, "Instant.minusNanos")
-            return .object(vm.temporalHandle(.instant, value.fields, epochMillis: value.epochMillis - vm.long(args, 1) / 1_000_000))
+            return .object(vm.temporalHandle(.instant, value.fields, epochMillis: timeSaturatedSubtract(value.epochMillis, vm.long(args, 1) / 1_000_000)))
         }
         register("\(owner).plus(Ljava/time/temporal/TemporalAmount;)\(type)") { vm, args in
             let value = try vm.temporal(args, 0, "Instant.plus")
             let delta = vm.payload(at: vm.handle(args, 1), as: NativeTimeDuration.self)?.nanos ?? 0
-            return .object(vm.temporalHandle(.instant, value.fields, epochMillis: value.epochMillis + delta / 1_000_000))
+            return .object(vm.temporalHandle(.instant, value.fields, epochMillis: timeSaturatedAdd(value.epochMillis, delta / 1_000_000)))
         }
         register("\(owner).minus(Ljava/time/temporal/TemporalAmount;)\(type)") { vm, args in
             let value = try vm.temporal(args, 0, "Instant.minus")
             let delta = vm.payload(at: vm.handle(args, 1), as: NativeTimeDuration.self)?.nanos ?? 0
-            return .object(vm.temporalHandle(.instant, value.fields, epochMillis: value.epochMillis - delta / 1_000_000))
+            return .object(vm.temporalHandle(.instant, value.fields, epochMillis: timeSaturatedSubtract(value.epochMillis, delta / 1_000_000)))
         }
 
         registerTimeGetters(owner)
@@ -3019,22 +3068,22 @@ extension VirtualMachine {
         let type = "Ljava/time/Duration;"
 
         register("\(owner).ofSeconds(J)\(type)") { vm, args in
-            .object(vm.allocateForeign(owner, NativeTimeDuration(nanos: vm.long(args, 0) * 1_000_000_000)))
+            .object(vm.allocateForeign(owner, NativeTimeDuration(nanos: timeSaturatedMultiply(vm.long(args, 0), 1_000_000_000))))
         }
         register("\(owner).ofSeconds(JJ)\(type)") { vm, args in
-            .object(vm.allocateForeign(owner, NativeTimeDuration(nanos: vm.long(args, 0) * 1_000_000_000 + vm.long(args, 2))))
+            .object(vm.allocateForeign(owner, NativeTimeDuration(nanos: timeSaturatedAdd(timeSaturatedMultiply(vm.long(args, 0), 1_000_000_000), vm.long(args, 2)))))
         }
         register("\(owner).ofMinutes(J)\(type)") { vm, args in
-            .object(vm.allocateForeign(owner, NativeTimeDuration(nanos: vm.long(args, 0) * 60_000_000_000)))
+            .object(vm.allocateForeign(owner, NativeTimeDuration(nanos: timeSaturatedMultiply(vm.long(args, 0), 60_000_000_000))))
         }
         register("\(owner).ofHours(J)\(type)") { vm, args in
-            .object(vm.allocateForeign(owner, NativeTimeDuration(nanos: vm.long(args, 0) * 3_600_000_000_000)))
+            .object(vm.allocateForeign(owner, NativeTimeDuration(nanos: timeSaturatedMultiply(vm.long(args, 0), 3_600_000_000_000))))
         }
         register("\(owner).ofDays(J)\(type)") { vm, args in
-            .object(vm.allocateForeign(owner, NativeTimeDuration(nanos: vm.long(args, 0) * 86_400_000_000_000)))
+            .object(vm.allocateForeign(owner, NativeTimeDuration(nanos: timeSaturatedMultiply(vm.long(args, 0), 86_400_000_000_000))))
         }
         register("\(owner).ofMillis(J)\(type)") { vm, args in
-            .object(vm.allocateForeign(owner, NativeTimeDuration(nanos: vm.long(args, 0) * 1_000_000)))
+            .object(vm.allocateForeign(owner, NativeTimeDuration(nanos: timeSaturatedMultiply(vm.long(args, 0), 1_000_000))))
         }
         register("\(owner).ofNanos(J)\(type)") { vm, args in
             .object(vm.allocateForeign(owner, NativeTimeDuration(nanos: vm.long(args, 0))))
@@ -3042,7 +3091,7 @@ extension VirtualMachine {
         register("\(owner).between(Ljava/time/temporal/Temporal;Ljava/time/temporal/Temporal;)\(type)") { vm, args in
             let left = try vm.temporal(args, 0, "Duration.between")
             let right = try vm.temporal(args, 1, "Duration.between")
-            return .object(vm.allocateForeign(owner, NativeTimeDuration(nanos: (right.millis - left.millis) * 1_000_000)))
+            return .object(vm.allocateForeign(owner, NativeTimeDuration(nanos: timeSaturatedMultiply(timeSaturatedSubtract(right.millis, left.millis), 1_000_000))))
         }
         register("\(owner).toMillis()J") { vm, args in
             .long((vm.payload(at: vm.handle(args, 0), as: NativeTimeDuration.self)?.nanos ?? 0) / 1_000_000)
@@ -3071,12 +3120,12 @@ extension VirtualMachine {
         register("\(owner).plus(\(type))\(type)") { vm, args in
             let left = vm.payload(at: vm.handle(args, 0), as: NativeTimeDuration.self)?.nanos ?? 0
             let right = vm.payload(at: vm.handle(args, 1), as: NativeTimeDuration.self)?.nanos ?? 0
-            return .object(vm.allocateForeign(owner, NativeTimeDuration(nanos: left + right)))
+            return .object(vm.allocateForeign(owner, NativeTimeDuration(nanos: timeSaturatedAdd(left, right))))
         }
         register("\(owner).minus(\(type))\(type)") { vm, args in
             let left = vm.payload(at: vm.handle(args, 0), as: NativeTimeDuration.self)?.nanos ?? 0
             let right = vm.payload(at: vm.handle(args, 1), as: NativeTimeDuration.self)?.nanos ?? 0
-            return .object(vm.allocateForeign(owner, NativeTimeDuration(nanos: left - right)))
+            return .object(vm.allocateForeign(owner, NativeTimeDuration(nanos: timeSaturatedSubtract(left, right))))
         }
         register("\(owner).multipliedBy(J)\(type)") { vm, args in
             let value = vm.payload(at: vm.handle(args, 0), as: NativeTimeDuration.self)?.nanos ?? 0
@@ -3330,21 +3379,22 @@ extension VirtualMachine {
     }
 
     static func fieldPattern(_ name: String, width: Int) -> String {
+        let clamped = Swift.min(Swift.max(width, 0), 100)
         switch name {
         case "YEAR", "YEAR_OF_ERA":
-            return String(repeating: "y", count: width > 0 ? width : 4)
+            return String(repeating: "y", count: width > 0 ? clamped : 4)
         case "MONTH_OF_YEAR":
-            return String(repeating: "M", count: width > 0 ? width : 2)
+            return String(repeating: "M", count: width > 0 ? clamped : 2)
         case "DAY_OF_MONTH":
-            return String(repeating: "d", count: width > 0 ? width : 2)
+            return String(repeating: "d", count: width > 0 ? clamped : 2)
         case "HOUR_OF_DAY", "CLOCK_HOUR_OF_DAY":
-            return String(repeating: "H", count: width > 0 ? width : 2)
+            return String(repeating: "H", count: width > 0 ? clamped : 2)
         case "MINUTE_OF_HOUR":
-            return String(repeating: "m", count: width > 0 ? width : 2)
+            return String(repeating: "m", count: width > 0 ? clamped : 2)
         case "SECOND_OF_MINUTE":
-            return String(repeating: "s", count: width > 0 ? width : 2)
+            return String(repeating: "s", count: width > 0 ? clamped : 2)
         case "NANO_OF_SECOND":
-            return String(repeating: "S", count: Swift.max(width, 3))
+            return String(repeating: "S", count: Swift.min(Swift.max(width, 3), 100))
         case "DAY_OF_WEEK":
             return "EEE"
         case "AMPM_OF_DAY":

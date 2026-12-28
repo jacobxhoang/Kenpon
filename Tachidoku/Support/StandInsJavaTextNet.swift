@@ -1250,6 +1250,9 @@ extension VirtualMachine {
                 throw InterpreterError.malformed("JSONArray.put on a value that is not a JSONArray")
             }
             let index = max(Int(vm.int(args, 1)), 0)
+            guard index <= 100_000 else {
+                throw InterpreterError.javaException("JSONException: index \(index) is too large")
+            }
             let value = vm.orgJsonHandle(for: vm.handle(args, 2))
             while json.elements.count <= index { json.elements.append(vm.jsonNullHandle()) }
             json.elements[index] = value

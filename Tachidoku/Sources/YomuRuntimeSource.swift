@@ -417,7 +417,7 @@ final class YomuRuntimeSource: MangaSource {
             "url": episode.url,
             "name": episode.name,
             "number": String(episode.number),
-            "dateUpload": String(Int64(episode.dateUpload.timeIntervalSince1970 * 1000)),
+            "dateUpload": String(javaInt64(episode.dateUpload.timeIntervalSince1970 * 1000)),
             "filler": episode.filler == true ? "true" : "false",
         ]
         if let scanlator = episode.scanlator, !scanlator.isEmpty { params["scanlator"] = scanlator }
@@ -453,7 +453,7 @@ final class YomuRuntimeSource: MangaSource {
             "url": chapter.url,
             "name": chapter.name,
             "number": String(chapter.number),
-            "dateUpload": String(Int64(chapter.dateUpload.timeIntervalSince1970 * 1000)),
+            "dateUpload": String(javaInt64(chapter.dateUpload.timeIntervalSince1970 * 1000)),
         ]
         if let scanlator = chapter.scanlator, !scanlator.isEmpty { params["scanlator"] = scanlator }
         if let memo = chapter.memo, !memo.isEmpty { params["memo"] = memo }
