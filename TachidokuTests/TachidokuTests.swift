@@ -1246,3 +1246,167 @@ struct RuntimeRobustnessTests {
         #expect(ReadingTime.formatted(1e30) == ReadingTime.formatted(1_000_000_000_000))
     }
 }
+
+
+// MARK: - Browser checks (Cloudflare, Anubis, captchas)
+
+struct ChallengeBypassTests {
+    private let cloudflareBody = """
+    <!DOCTYPE html><html><head><title>Just a moment...</title></head>
+    <body><noscript>Enable JavaScript and cookies to continue</noscript>
+    <script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"></script></body></html>
+    """
+
+    private let anubisBody = """
+    <!DOCTYPE html><html><head><title>Making sure you're not a bot!</title></head>
+    <body><p>Protected by Anubis</p><script src="/.within.website/x/cmd/anubis/static/js/main.mjs"></script></body></html>
+    """
+
+    private let normalPageBody = """
+    <!DOCTYPE html><html><head><title>Weeb Central</title></head>
+    <body><h1>Manga</h1><footer>Performance &amp; security by Cloudflare</footer></body></html>
+    """
+
+    @Test func cloudflareChecksAreRecognisedAcrossStatuses() {
+        #expect(ChallengeRules.isChallengeTitle("Just a moment..."))
+        #expect(ChallengeRules.isChallengeTitle("Attention Required! | Cloudflare"))
+        #expect(ChallengeRules.isChallengeTitle("Verify you are human"))
+        #expect(ChallengeRules.isChallengeTitle("Making sure you're not a bot!"))
+        #expect(!ChallengeRules.isChallengeTitle("Weeb Central"))
+
+        // 403 with the marker: a check even when the server header is hidden.
+        #expect(ChallengeRules.isChallengeResponse(
+            status: 403, body: cloudflareBody, cfMitigated: nil, server: nil, hasCfRay: false, urlPath: "/manga/1"
+        ))
+        // cf-mitigated: challenge is decisive on its own.
+        #expect(ChallengeRules.isChallengeResponse(
+            status: 403, body: "", cfMitigated: "challenge", server: "cloudflare", hasCfRay: true, urlPath: "/"
+        ))
+        // A challenge page served with 200 is still a check.
+        #expect(ChallengeRules.isChallengeResponse(
+            status: 200, body: cloudflareBody, cfMitigated: nil, server: "cloudflare", hasCfRay: true, urlPath: "/"
+        ))
+        // A normal Cloudflare-fronted page is not.
+        #expect(!ChallengeRules.isChallengeResponse(
+            status: 200, body: normalPageBody, cfMitigated: nil, server: "cloudflare", hasCfRay: true, urlPath: "/"
+        ))
+        // A plain 403 from the site itself is not a check.
+        #expect(!ChallengeRules.isChallengeResponse(
+            status: 403, body: "<html><body>Access denied</body></html>", cfMitigated: nil, server: "nginx", hasCfRay: false, urlPath: "/"
+        ))
+        // A 404 with challenge wording is not.
+        #expect(!ChallengeRules.isChallengeResponse(
+            status: 404, body: cloudflareBody, cfMitigated: nil, server: "cloudflare", hasCfRay: false, urlPath: "/"
+        ))
+        // Turnstile on a Cloudflare error is a check.
+        #expect(ChallengeRules.isChallengeResponse(
+            status: 403, body: "<html><body><div class=\"cf-turnstile\"></div></body></html>",
+            cfMitigated: nil, server: "cloudflare", hasCfRay: true, urlPath: "/"
+        ))
+    }
+
+    @Test func anubisChallengesAreRecognisedAtAnyPath() {
+        #expect(ChallengeRules.isChallengeResponse(
+            status: 200, body: anubisBody, cfMitigated: nil, server: nil, hasCfRay: false, urlPath: "/manga/123"
+        ))
+        #expect(ChallengeRules.isChallengeResponse(
+            status: 200, body: "<p>anubis</p>", cfMitigated: nil, server: nil, hasCfRay: false,
+            urlPath: "/.within.website/x/cmd/anubis/api/make-challenge"
+        ))
+        #expect(!ChallengeRules.isChallengeResponse(
+            status: 200, body: normalPageBody, cfMitigated: nil, server: nil, hasCfRay: false, urlPath: "/"
+        ))
+    }
+
+    @Test func interactiveChecksAreSpotForTheVisiblePrompt() {
+        #expect(ChallengeRules.isInteractiveChallenge(
+            title: "Just a moment...",
+            html: "<iframe src=\"https://challenges.cloudflare.com/cdn-cgi/challenge-platform/...\"></iframe>"
+        ))
+        #expect(!ChallengeRules.isInteractiveChallenge(
+            title: "Weeb Central", html: "<div class=\"g-recaptcha\"></div>"
+        ))
+        #expect(!ChallengeRules.isInteractiveChallenge(title: "Just a moment...", html: "<p>loading</p>"))
+    }
+
+    @Test func clearanceCookiesMatchOnlyTheirSite() {
+        #expect(ChallengeRules.isClearanceCookie(name: "cf_clearance"))
+        #expect(ChallengeRules.isClearanceCookie(name: "techaro.lol-anubis-auth"))
+        #expect(!ChallengeRules.isClearanceCookie(name: "__cf_bm"))
+        #expect(!ChallengeRules.isClearanceCookie(name: "session"))
+
+        #expect(ChallengeRules.domainMatches(host: "www.example.com", cookieDomain: ".example.com"))
+        #expect(ChallengeRules.domainMatches(host: "example.com", cookieDomain: "example.com"))
+        #expect(!ChallengeRules.domainMatches(host: "evil-example.com", cookieDomain: "example.com"))
+        #expect(!ChallengeRules.domainMatches(host: "example.com", cookieDomain: "www.example.com"))
+    }
+
+    @Test func challengeDetectionSurvivesConcurrentStress() async {
+        let samples: [(Bool, String)] = [
+            (true, cloudflareBody), (true, anubisBody), (false, normalPageBody),
+        ]
+        let failures = await withTaskGroup(of: Int.self) { group in
+            for worker in 0..<16 {
+                group.addTask {
+                    var wrong = 0
+                    for iteration in 0..<250 {
+                        let (expected, body) = samples[(worker + iteration) % samples.count]
+                        let detected = ChallengeRules.isChallengeResponse(
+                            status: expected ? 200 : 200, body: body,
+                            cfMitigated: nil, server: "cloudflare", hasCfRay: true, urlPath: "/manga/1"
+                        )
+                        if detected != expected { wrong += 1 }
+                        if ChallengeRules.isChallengePage(title: "Weeb Central", html: normalPageBody) { wrong += 1 }
+                        if !ChallengeRules.isClearanceCookie(name: "cf_clearance") { wrong += 1 }
+                        if !ChallengeRules.domainMatches(host: "img.example.com", cookieDomain: ".example.com") { wrong += 1 }
+                    }
+                    return wrong
+                }
+            }
+            return await group.reduce(0, +)
+        }
+        #expect(failures == 0)
+    }
+
+    @Test func cookieStoreKeepsClearancesScopedAndSingleUnderLoad() async {
+        let store = WebCookieStore.shared
+        let suffix = UUID().uuidString.lowercased()
+        let first = "one.\(suffix).example"
+        let second = "two.\(suffix).example"
+        store.store(StoredCookie(
+            name: "cf_clearance", value: "first", domain: first, path: "/",
+            expiresAt: nil, secure: true, httpOnly: false
+        ))
+        store.store(StoredCookie(
+            name: "cf_clearance", value: "second", domain: second, path: "/",
+            expiresAt: nil, secure: true, httpOnly: false
+        ))
+        // Clearing one site's clearance leaves the other site's alone.
+        store.removeClearance(for: URL(string: "https://\(first)/")!)
+        #expect(store.header(for: URL(string: "https://\(first)/")!)?.contains("first") != true)
+        let secondHeader = store.header(for: URL(string: "https://\(second)/")!)
+        #expect(secondHeader?.contains("second") == true)
+
+        await withTaskGroup(of: Void.self) { group in
+            for worker in 0..<12 {
+                group.addTask {
+                    for iteration in 0..<20 {
+                        store.store(StoredCookie(
+                            name: "c\(worker)", value: "\(iteration)",
+                            domain: ".\(suffix).example", path: "/",
+                            expiresAt: nil, secure: true, httpOnly: false
+                        ))
+                        _ = store.header(for: URL(string: "https://\(first)/manga")!)
+                        _ = store.cookies(for: URL(string: "https://\(second)/")!)
+                    }
+                }
+            }
+        }
+        let header = store.header(for: URL(string: "https://\(first)/manga")!) ?? ""
+        let names = header.split(separator: ";").compactMap { piece -> String? in
+            piece.split(separator: "=", maxSplits: 1).first.map { $0.trimmingCharacters(in: .whitespaces) }
+        }
+        #expect(names.count == Set(names).count)
+        for worker in 0..<12 { #expect(names.contains("c\(worker)")) }
+    }
+}

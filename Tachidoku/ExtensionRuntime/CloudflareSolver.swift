@@ -41,11 +41,19 @@ final class CloudflareSolver {
         return passed
     }
 
+    /// The reader passed a check by hand: let the next challenge on this site try the hidden
+    /// view again instead of skipping straight to the prompt.
+    func notePassed(_ url: URL) {
+        guard let host = url.host() else { return }
+        failures[host] = nil
+    }
+
     private func run(_ url: URL, host: String) async -> Bool {
         let store = ExtensionStore.shared
         await store.removeClearance(for: url)
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: configuration)
         webView.customUserAgent = store.userAgent
         webView.isUserInteractionEnabled = false
@@ -60,6 +68,7 @@ final class CloudflareSolver {
             webView.stopLoading()
             webView.removeFromSuperview()
         }
+        await seed(webView, from: store, for: url)
         webView.load(URLRequest(url: url))
 
         let started = Date()
@@ -80,6 +89,19 @@ final class CloudflareSolver {
         return false
     }
 
+    /// Gives the hidden view the host's cookies for the site, so a check that stands in front of
+    /// a signed-in page runs as the session that is already remembered.
+    private func seed(_ webView: WKWebView, from store: ExtensionStore, for url: URL) async {
+        let cookies = await store.hostJarCookies(for: url)
+        guard !cookies.isEmpty else { return }
+        let cookieStore = webView.configuration.websiteDataStore.httpCookieStore
+        for cookie in cookies {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                cookieStore.setCookie(cookie) { continuation.resume() }
+            }
+        }
+    }
+
     private static var window: UIWindow? {
         UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
@@ -91,6 +113,6 @@ final class CloudflareSolver {
 extension HTTPCookie {
     /// The cookie a site's browser check sets once it passes: Cloudflare's, or Anubis's proof of work.
     nonisolated var isSiteClearance: Bool {
-        name == "cf_clearance" || name.hasSuffix("anubis-auth")
+        ChallengeRules.isClearanceCookie(name: name)
     }
 }

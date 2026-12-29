@@ -2561,26 +2561,20 @@ extension VirtualMachine {
     /// 403, 429 or 503 Cloudflare sends, the 200 page some sites put in its place,
     /// or Anubis's proof-of-work page.
     private func looksLikeChallenge(_ response: NativeResponse) -> Bool {
-        if response.headers.value("cf-mitigated")?.lowercased() == "challenge" { return true }
-        let text = String(decoding: response.body.prefix(65536), as: UTF8.self).lowercased()
-        if response.code == 200, response.request != 0,
+        let body = String(decoding: response.body.prefix(65536), as: UTF8.self)
+        var path: String?
+        if response.request != 0,
            let request = payload(at: response.request, as: NativeRequest.self),
-           URL(string: request.url.string)?.path.hasPrefix("/.within.website/") == true,
-           text.contains("anubis") {
-            return true
+           let url = URL(string: request.url.string) {
+            path = url.path
         }
-        if text.contains("challenge-platform") || text.contains("cf-chl")
-            || text.contains("just a moment") || text.contains("checking your browser") {
-            return response.code == 0 || response.code == 200 || response.code == 403 || response.code == 429 || response.code == 503
-        }
-        guard response.code == 403 || response.code == 429 || response.code == 503 else { return false }
-        if text.contains("attention required") || text.contains("enable javascript and cookies") {
-            return true
-        }
-        let server = response.headers.value("server")?.lowercased() ?? ""
-        if text.contains("cloudflare") && (server.contains("cloudflare") || response.headers.value("cf-ray") != nil) {
-            return true
-        }
-        return false
+        return ChallengeRules.isChallengeResponse(
+            status: response.code,
+            body: body,
+            cfMitigated: response.headers.value("cf-mitigated"),
+            server: response.headers.value("server"),
+            hasCfRay: response.headers.value("cf-ray") != nil,
+            urlPath: path
+        )
     }
 }

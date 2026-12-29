@@ -969,6 +969,16 @@ struct AdvancedSettingsView: View {
                 }
             }
 
+            #if targetEnvironment(simulator)
+            Section("Extensions") {
+                NavigationLink {
+                    RuntimeHomeView()
+                } label: {
+                    Label("Extension Runtime", systemImage: "cpu")
+                }
+            }
+            #endif
+
             Section("Advanced") {
                 Button("Clear Tracked Manga") { pending = .clearTracked }
                 Button("Clear Network Cache") { pending = .clearNetworkCache }

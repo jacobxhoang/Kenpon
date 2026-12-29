@@ -177,7 +177,9 @@ final class ExtensionRepositories {
             at: storeURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
+        #if targetEnvironment(simulator)
         installDefaultRepository()
+        #endif
     }
 
     /// Reads the repositories added before off the main thread: the built-in catalogue is
@@ -274,6 +276,7 @@ final class ExtensionRepositories {
     }
 
     private static func bundledIndex() -> BundledIndex? {
+        #if targetEnvironment(simulator)
         guard let url = Bundle.main.url(forResource: "keiyoushi-index", withExtension: "pb"),
               let data = try? Data(contentsOf: url)
         else { return nil }
@@ -281,6 +284,9 @@ final class ExtensionRepositories {
         let base = URL(string: defaultAddress)?.deletingLastPathComponent()
         guard let parsed = try? protobufIndexDetails(data: data, baseURL: base) else { return nil }
         return BundledIndex(entries: parsed.entries, signingKey: parsed.signingKey)
+        #else
+        return nil
+        #endif
     }
 
     // MARK: - Reading

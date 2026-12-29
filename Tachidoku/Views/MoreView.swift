@@ -45,16 +45,13 @@ struct MoreView: View {
                 .themedListRow()
 
                 Section {
+                    #if targetEnvironment(simulator)
                     NavigationLink {
                         ExtensionsView()
                     } label: {
                         Label("Extensions", systemImage: "puzzlepiece.extension")
                     }
-                    NavigationLink {
-                        RuntimeHomeView()
-                    } label: {
-                        Label("Extension Runtime", systemImage: "cpu")
-                    }
+                    #endif
                     NavigationLink {
                         ServersView()
                     } label: {

@@ -55,26 +55,14 @@ struct WebChallengeResult {
     var finalURL: String = ""
     var cookies: [StoredCookie] = []
 
-    /// The titles a check stands behind: Cloudflare's, Anubis's and the rest.
-    static let challengeTitles: [String] = [
-        "just a moment", "attention required", "checking your browser",
-        "verify you are human", "verifying you are human", "please wait",
-        "请稍候", "稍等", "confirmation",
-    ]
-
     static func isChallengeTitle(_ title: String) -> Bool {
-        let lower = title.lowercased()
-        return challengeTitles.contains { lower.contains($0) }
+        ChallengeRules.isChallengeTitle(title)
     }
 
     /// Whether this page is the check itself, not the page behind it: a title
     /// or markup no browser would show a reader as content.
     var isChallenge: Bool {
-        if Self.isChallengeTitle(title) { return true }
-        let lower = String(html.prefix(8192)).lowercased()
-        return lower.contains("challenge-platform") || lower.contains("cf-chl")
-            || lower.contains("__cf_chl") || lower.contains("cf-turnstile")
-            || lower.contains("verify you are human") || lower.contains("h-captcha")
+        ChallengeRules.isChallengePage(title: title, html: html)
     }
 }
 
@@ -130,10 +118,8 @@ final class WebCookieStore {
         guard let host = url.host?.lowercased() else { return }
         lock.lock()
         cookies.removeAll { cookie in
-            guard cookie.name == "cf_clearance" || cookie.name.hasSuffix("anubis-auth") else { return false }
-            let domain = cookie.domain.lowercased()
-            let bare = domain.hasPrefix(".") ? String(domain.dropFirst()) : domain
-            return bare.isEmpty || host == bare || host.hasSuffix("." + bare)
+            guard ChallengeRules.isClearanceCookie(name: cookie.name) else { return false }
+            return ChallengeRules.domainMatches(host: host, cookieDomain: cookie.domain)
         }
         saveLocked()
         lock.unlock()
@@ -162,9 +148,7 @@ final class WebCookieStore {
         return cookies.filter { cookie in
             if cookie.isExpired { return false }
             if cookie.secure && !secure { return false }
-            let domain = cookie.domain.lowercased()
-            let bare = domain.hasPrefix(".") ? String(domain.dropFirst()) : domain
-            let hostMatches = bare.isEmpty || host == bare || host.hasSuffix("." + bare)
+            let hostMatches = ChallengeRules.domainMatches(host: host, cookieDomain: cookie.domain)
             let cookiePath = cookie.path.isEmpty ? "/" : cookie.path
             let pathMatches = cookiePath == "/" || path.hasPrefix(cookiePath)
             return hostMatches && pathMatches

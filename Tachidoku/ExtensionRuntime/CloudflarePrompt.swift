@@ -29,8 +29,13 @@ final class CloudflarePrompt {
         shown = nil
         declined[host] = passed ? nil : Date()
         if passed {
+            CloudflareSolver.shared.notePassed(url)
             let cookies = await ExtensionStore.shared.webViewCookies(for: url)
-            try? await ExtensionStore.shared.passCookiesToHost(cookies, for: url)
+            do {
+                try await ExtensionStore.shared.passCookiesToHost(cookies, for: url)
+            } catch {
+                AppLog.error(.cloudflare, "Clearance cookies for \(host) could not be passed on: \(error.localizedDescription)")
+            }
         }
         return passed
     }
@@ -43,7 +48,10 @@ final class CloudflarePrompt {
             let holder = ControllerHolder()
             let view = CloudflareView(
                 url: url,
-                onSolved: { outcome.finish(true) },
+                onSolved: {
+                    holder.controller?.dismiss(animated: true)
+                    outcome.finish(true)
+                },
                 close: {
                     holder.controller?.dismiss(animated: true)
                     outcome.finish(false)

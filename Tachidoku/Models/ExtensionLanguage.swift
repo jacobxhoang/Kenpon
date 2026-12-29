@@ -102,4 +102,15 @@ enum ExtensionLanguage {
         }
         return base.uppercased()
     }
+
+    /// A language field as the lists show it: "Multi" for an extension or source made for
+    /// several languages, else the language's readable name.
+    static func displayName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if isMultiLanguage(trimmed) { return "Multi" }
+        let codes = tokens(trimmed)
+        guard let first = codes.first else { return trimmed.uppercased() }
+        return name(first)
+    }
 }

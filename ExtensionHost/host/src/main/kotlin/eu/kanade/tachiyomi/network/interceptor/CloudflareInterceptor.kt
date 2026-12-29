@@ -44,14 +44,21 @@ class CloudflareInterceptor(
             "<title>Just a moment...</title>",
         )
 
+        private fun peek(response: Response): String =
+            runCatching { response.peekBody(PEEK).string() }.getOrDefault("")
+
         /**
-         * Anubis, a proof-of-work check some sites use instead of Cloudflare's: it sends browsers to
-         * its page under `/.within.website/`, whose script earns a cookie a web view keeps.
+         * Anubis, a proof-of-work check some sites use instead of Cloudflare's: it returns its
+         * page with a challenge script and cookies a web view earns. Some sites serve it at the
+         * requested address rather than redirecting under `/.within.website/`.
          */
-        private fun isProofOfWork(response: Response): Boolean {
-            if (!response.request.url.encodedPath.startsWith("/.within.website/")) return false
-            val page = runCatching { response.peekBody(PEEK).string() }.getOrDefault("")
-            return "anubis" in page.lowercase()
+        private fun isProofOfWork(response: Response, page: String): Boolean {
+            val lower = page.lowercase()
+            if ("anubis" !in lower) return false
+            return response.request.url.encodedPath.startsWith("/.within.website/")
+                || "/.within.website/" in lower
+                || "making sure you're not a bot" in lower
+                || "anubis_challenge" in lower
         }
 
         /** Enough of the page to find a marker: challenge pages put them in their first few kilobytes. */
@@ -59,17 +66,29 @@ class CloudflareInterceptor(
 
         /**
          * Whether [response] is a check that a browser can pass. Cloudflare says so in `cf-mitigated`;
-         * otherwise only its challenge page has the challenge script. A Cloudflare 403 without one is
-         * the site refusing the request (a ban, a missing header, a rate limit), which the extension
-         * sees as it is, since a web view can't pass it.
+         * otherwise only its challenge page has the challenge script, on its error statuses or on
+         * a 200 page. A Cloudflare 403 without one is the site refusing the request (a ban, a
+         * missing header, a rate limit), which the extension sees as it is, since a web view can't
+         * pass it.
          */
         fun isChallenge(response: Response): Boolean {
             if (response.header("cf-mitigated").equals("challenge", ignoreCase = true)) return true
-            if (isProofOfWork(response)) return true
+            val contentType = response.header("Content-Type")?.lowercase()
+            val html = contentType == null || "html" in contentType || "xml" in contentType
+            val page = if (html) peek(response) else ""
+            if (page.isNotEmpty() && isProofOfWork(response, page)) return true
+            val lower = page.lowercase()
+            val markers = CHALLENGE_MARKERS.any { it.lowercase() in lower }
+            if (response.code == 200) {
+                if (!markers && "<title>just a moment" !in lower) return false
+                return markers || "<title>just a moment" in lower
+            }
+            if (response.code !in CHALLENGE_CODES) return false
+            if (markers) return true
+            if ("cf-turnstile" in lower || "h-captcha" in lower || "g-recaptcha" in lower) return true
+            if ("attention required" in lower || "enable javascript and cookies" in lower) return true
             val server = response.header("Server")?.lowercase()
-            if (response.code !in CHALLENGE_CODES || server !in SERVER_CHECK) return false
-            val page = runCatching { response.peekBody(PEEK).string() }.getOrDefault("")
-            return CHALLENGE_MARKERS.any { it in page }
+            return server in SERVER_CHECK && "cloudflare" in lower
         }
     }
 }

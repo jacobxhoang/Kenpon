@@ -305,10 +305,71 @@ final class ExtensionStore {
         HTTPCookieStorage.shared.cookies(for: url) ?? []
     }
 
+    private struct HostCookie: Decodable {
+        let name: String
+        let value: String
+        let domain: String
+        let path: String
+        let expiresAt: Int64?
+        let secure: Bool?
+        let httpOnly: Bool?
+    }
+
+    private func hostCookieObjects(for url: URL) async -> [HostCookie] {
+        guard ExtensionRuntime.shared.isBundled else { return [] }
+        return (try? await ExtensionRuntime.shared.call("cookies", ["url": url.absoluteString])) ?? []
+    }
+
+    /// The extension host's own cookie jar for a URL, as web cookies: a check runs with the
+    /// site's remembered sign-in and session cookies, not only the clearances.
+    func hostJarCookies(for url: URL) async -> [HTTPCookie] {
+        await hostCookieObjects(for: url).compactMap { cookie in
+            var properties: [HTTPCookiePropertyKey: Any] = [
+                .name: cookie.name,
+                .value: cookie.value,
+                .domain: cookie.domain,
+                .path: cookie.path.isEmpty ? "/" : cookie.path,
+            ]
+            if let expires = cookie.expiresAt {
+                properties[.expires] = Date(timeIntervalSince1970: Double(expires) / 1000)
+            }
+            if cookie.secure == true { properties[HTTPCookiePropertyKey("Secure")] = "TRUE" }
+            if cookie.httpOnly == true { properties[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
+            return HTTPCookie(properties: properties)
+        }
+    }
+
     /// Hands the cookies a web view got to the app's own requests and to the Yomu host's
     /// extensions, which need a site's clearance (Cloudflare's) for their own requests.
     func passCookiesToHost(_ cookies: [HTTPCookie], for url: URL) async throws {
         if ExtensionRuntime.shared.isBundled {
+            let freshClearance = cookies.contains { ChallengeRules.isClearanceCookie(name: $0.name) }
+            if freshClearance {
+                // A clearance reissued under another domain or path would go out beside the old
+                // one; expire the host's old clearance cookies first.
+                let stale = await hostCookieObjects(for: url).filter {
+                    ChallengeRules.isClearanceCookie(name: $0.name)
+                }
+                if !stale.isEmpty {
+                    let expired: [[String: Any]] = stale.map { cookie in
+                        [
+                            "name": cookie.name,
+                            "value": cookie.value,
+                            "domain": cookie.domain,
+                            "path": cookie.path.isEmpty ? "/" : cookie.path,
+                            "secure": cookie.secure ?? false,
+                            "httpOnly": cookie.httpOnly ?? false,
+                            "expiresAt": 1,
+                        ]
+                    }
+                    let expiredData = try JSONSerialization.data(withJSONObject: expired)
+                    let expiredList = String(bytes: expiredData, encoding: .utf8) ?? "[]"
+                    let _: Int = try await ExtensionRuntime.shared.call(
+                        "setCookies",
+                        ["url": url.absoluteString, "cookies": expiredList]
+                    )
+                }
+            }
             let payload = cookies.map(Self.json(for:))
             let data = try JSONSerialization.data(withJSONObject: payload)
             let list = String(bytes: data, encoding: .utf8) ?? "[]"

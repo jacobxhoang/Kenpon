@@ -19,7 +19,7 @@ struct CloudflareView: View {
     let onSolved: () -> Void
     let close: () -> Void
 
-    @Environment(\.dismiss) private var dismiss
+    @State private var finished = false
 
     var body: some View {
         NavigationStack {
@@ -28,20 +28,29 @@ struct CloudflareView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { close() }
+                        Button("Cancel") {
+                            guard !finished else { return }
+                            finished = true
+                            close()
+                        }
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { close() }
+                        Button("Done") {
+                            guard !finished else { return }
+                            finished = true
+                            onSolved()
+                        }
                     }
                 }
         }
         .task(id: url) {
-            while !Task.isCancelled {
+            while !Task.isCancelled, !finished {
                 try? await Task.sleep(for: .milliseconds(500))
+                guard !finished else { return }
                 let cookies = await ExtensionStore.shared.webViewCookies(for: url)
                 if cookies.contains(where: \.isSiteClearance) {
+                    finished = true
                     onSolved()
-                    dismiss()
                     return
                 }
             }

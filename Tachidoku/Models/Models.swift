@@ -685,6 +685,8 @@ struct Settings: Codable, Hashable {
     var servers: [ServerAccount] = []
     /// Sources turned off in Browse: their titles stay in the library.
     var disabledSources: [String] = []
+    /// Sources pinned to the top of Browse.
+    var pinnedSources: [String] = []
     /// Download two chapters at once when the source allows it.
     var parallelDownloads: Bool = true
     /// The tabs shown in the tab bar, in order.
@@ -718,6 +720,7 @@ struct Settings: Codable, Hashable {
         case readerBrightness
         case servers
         case disabledSources
+        case pinnedSources
         case parallelDownloads
         case tabs
         case showsTabLabels
@@ -746,6 +749,7 @@ struct Settings: Codable, Hashable {
         readerBrightness = min(max(try container.decodeIfPresent(Double.self, forKey: .readerBrightness) ?? 0, 0), 1)
         servers = try container.decodeIfPresent([ServerAccount].self, forKey: .servers) ?? []
         disabledSources = try container.decodeIfPresent([String].self, forKey: .disabledSources) ?? []
+        pinnedSources = try container.decodeIfPresent([String].self, forKey: .pinnedSources) ?? []
         parallelDownloads = try container.decodeIfPresent(Bool.self, forKey: .parallelDownloads) ?? true
         tabs = AppTab.normalized(try container.decodeIfPresent([AppTab].self, forKey: .tabs) ?? AppTab.defaultTabs)
         showsTabLabels = try container.decodeIfPresent(Bool.self, forKey: .showsTabLabels) ?? true

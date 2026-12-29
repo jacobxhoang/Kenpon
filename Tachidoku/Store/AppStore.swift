@@ -1047,6 +1047,21 @@ final class AppStore {
         invalidateSourceCache()
     }
 
+    func isSourcePinned(_ id: String) -> Bool {
+        settings.pinnedSources.contains(id)
+    }
+
+    func setSourcePinned(_ id: String, pinned: Bool) {
+        if pinned {
+            if !settings.pinnedSources.contains(id) {
+                settings.pinnedSources.append(id)
+            }
+        } else {
+            settings.pinnedSources.removeAll { $0 == id }
+        }
+        save()
+    }
+
     // MARK: - Library
 
     func isInLibrary(_ manga: Manga) -> Bool {

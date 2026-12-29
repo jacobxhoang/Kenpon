@@ -10,6 +10,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ExtensionsView: View {
+    /// Shown inside Browse's Extensions tab: Browse keeps its own title.
+    var embedded = false
+
     @Environment(AppStore.self) private var store
     @Environment(\.appTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -124,6 +127,7 @@ struct ExtensionsView: View {
     var body: some View {
         List {
             Group {
+            #if targetEnvironment(simulator)
             Section {
                 ForEach(otherRepositories) { repository in
                     if repository.isBuiltIn {
@@ -249,6 +253,7 @@ struct ExtensionsView: View {
             } header: {
                 Text("Imported packages")
             }
+            #endif
 
             Section {
                 NavigationLink {
@@ -281,6 +286,7 @@ struct ExtensionsView: View {
                 Text("Local files")
             }
 
+            #if targetEnvironment(simulator)
             if !ExtensionRuntime.shared.isBundled {
                 Section {
                     LabeledContent("Runtime", value: "On device")
@@ -291,6 +297,7 @@ struct ExtensionsView: View {
                     Text("What is missing")
                 }
             }
+            #endif
             }
             .themedListRow()
         }
@@ -309,8 +316,7 @@ struct ExtensionsView: View {
         .themedScreenBackground()
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: store.hostInstalled.map(\.packageName))
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: importedOnlyPackages.map(\.packageName))
-        .navigationTitle("Extensions")
-        .navigationBarTitleDisplayMode(.inline)
+        .modifier(ExtensionsChrome(embedded: embedded))
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -480,6 +486,20 @@ struct ExtensionsView: View {
                 for: error,
                 fallback: "Couldn't open that file. Try again."
             )
+        }
+    }
+}
+
+private struct ExtensionsChrome: ViewModifier {
+    let embedded: Bool
+
+    func body(content: Content) -> some View {
+        if embedded {
+            content
+        } else {
+            content
+                .navigationTitle("Extensions")
+                .navigationBarTitleDisplayMode(.inline)
         }
     }
 }

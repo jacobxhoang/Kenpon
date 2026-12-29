@@ -21,19 +21,49 @@ final class WebChallengePrompt {
     private var declined: [String: Date] = [:]
     private static let askAgainAfter: TimeInterval = 90
 
+    /// The prompt on screen: one at a time, so concurrent checks wait their turn
+    /// instead of stacking sheets or dropping a different site's check.
+    private struct ActivePrompt {
+        let id: UUID
+        let host: String
+        let task: Task<WebChallengeResult?, Never>
+    }
+    private var active: ActivePrompt?
+
     /// Shows the check for `address` and returns what the page came to be, or
     /// nil when the reader closed it.
     func ask(address: URL, userAgent: String) async -> WebChallengeResult? {
-        guard UIApplication.shared.applicationState == .active, let host = address.host,
-              let top = Self.topController() else { return nil }
+        guard UIApplication.shared.applicationState == .active, let host = address.host?.lowercased() else { return nil }
+        // Wait behind whichever prompt is open: the same site shares its answer, another site's
+        // check runs next instead of being dropped.
+        while let current = active {
+            if current.host == host { return await current.task.value }
+            _ = await current.task.value
+        }
+        guard UIApplication.shared.applicationState == .active, Self.topController() != nil else { return nil }
         if let closed = declined[host], Date().timeIntervalSince(closed) < Self.askAgainAfter {
             AppLog.debug(.web, "Skipping the browser prompt for \(host): it was closed less than \(Int(Self.askAgainAfter)) s ago")
             return nil
         }
         AppLog.info(.web, "Showing the browser prompt for \(host)")
+        let task = Task { await present(address: address, userAgent: userAgent) }
+        let current = ActivePrompt(id: UUID(), host: host, task: task)
+        active = current
+        let result = await task.value
+        if active?.id == current.id { active = nil }
+        declined[host] = result == nil ? Date() : nil
+        if let result {
+            AppLog.info(.web, "Browser prompt for \(host) finished: “\(result.title)”, \(result.html.count) characters")
+        } else {
+            AppLog.info(.web, "Browser prompt for \(host) was closed without an answer")
+        }
+        return result
+    }
 
+    private func present(address: URL, userAgent: String) async -> WebChallengeResult? {
+        guard let top = Self.topController() else { return nil }
         let browser = WebChallengeBrowser()
-        let result = await withCheckedContinuation { (continuation: CheckedContinuation<WebChallengeResult?, Never>) in
+        return await withCheckedContinuation { (continuation: CheckedContinuation<WebChallengeResult?, Never>) in
             let session = PromptSession(continuation: continuation)
             let holder = ControllerHolder()
             let view = WebChallengePromptView(
@@ -55,13 +85,6 @@ final class WebChallengePrompt {
             holder.controller = controller
             top.present(controller, animated: true)
         }
-        declined[host] = result == nil ? Date() : nil
-        if let result {
-            AppLog.info(.web, "Browser prompt for \(host) finished: “\(result.title)”, \(result.html.count) characters")
-        } else {
-            AppLog.info(.web, "Browser prompt for \(host) was closed without an answer")
-        }
-        return result
     }
 
     /// The view controller on top: a check opened from the reader or player
@@ -117,9 +140,8 @@ final class WebChallengeBrowser {
         let host = address.host ?? ""
         let cookies = await WebChallengeResult.cookies(of: webView)
         return cookies.contains { cookie in
-            guard cookie.name == "cf_clearance" || cookie.name.hasSuffix("anubis-auth") else { return false }
-            let domain = cookie.domain.hasPrefix(".") ? String(cookie.domain.dropFirst()) : cookie.domain
-            return domain.isEmpty || host == domain || host.hasSuffix("." + domain)
+            guard ChallengeRules.isClearanceCookie(name: cookie.name) else { return false }
+            return ChallengeRules.domainMatches(host: host, cookieDomain: cookie.domain)
         }
     }
 

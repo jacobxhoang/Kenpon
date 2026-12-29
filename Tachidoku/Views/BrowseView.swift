@@ -8,10 +8,10 @@
 
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 struct SourceRoute: Hashable {
     let id: String
+    var mode: BrowseMode = .popular
 }
 
 /// Which list a source's catalogue shows first.
@@ -41,20 +41,13 @@ struct BrowseView: View {
     var showsCloseButton = false
 
     @Environment(AppStore.self) private var store
+    @Environment(\.appTheme) private var theme
     @Environment(\.dismiss) private var dismiss
     @Namespace private var coverNamespace
 
-    @State private var isImportingScript = false
-    @State private var importError: String?
     @State private var languageFilter: ExtensionLanguage.Filter = .preferred
-
-    private var scriptTypes: [UTType] {
-        var types: [UTType] = [.plainText, .sourceCode, .text]
-        if let javaScript = UTType(filenameExtension: "js") {
-            types.insert(javaScript, at: 0)
-        }
-        return types
-    }
+    @State private var tab: BrowseTab = .sources
+    @State private var openedSource: SourceRoute?
 
     /// Every source that isn't one of the JavaScript files listed above.
     private var allOtherSources: [SourceSummary] {
@@ -81,6 +74,20 @@ struct BrowseView: View {
 
     private var mangaSources: [SourceSummary] {
         otherSources.filter { $0.kind != .anime }
+    }
+
+    /// The sources pinned to the top of Browse, still narrowed by the language filter.
+    private var pinnedSourceList: [SourceSummary] {
+        let pins = Set(store.settings.pinnedSources)
+        return otherSources.filter { pins.contains($0.id) }
+    }
+
+    private var unpinnedAnimeSources: [SourceSummary] {
+        animeSources.filter { !store.isSourcePinned($0.id) }
+    }
+
+    private var unpinnedMangaSources: [SourceSummary] {
+        mangaSources.filter { !store.isSourcePinned($0.id) }
     }
 
     private var preferredCode: String {
@@ -115,97 +122,34 @@ struct BrowseView: View {
         }
     }
 
+    private var availableTabs: [BrowseTab] {
+        #if targetEnvironment(simulator)
+        return BrowseTab.allCases
+        #else
+        return [.sources, .migrate]
+        #endif
+    }
+
     var body: some View {
         NavigationStack {
-            List {
-                if store.scriptedSources.isEmpty && otherSources.isEmpty && allOtherSources.isEmpty {
-                    Section {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("No sources yet")
-                                .font(.headline)
-                            Text("Install an extension from a repository, import a package, or add a JavaScript source with the + button.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                        NavigationLink {
-                            ExtensionsView()
-                        } label: {
-                            Label("Install an extension", systemImage: "puzzlepiece.extension")
-                        }
-                    } header: {
-                        Text("Sources")
+            VStack(spacing: 0) {
+                Picker("Browse section", selection: $tab) {
+                    ForEach(availableTabs) { option in
+                        Text(option.title).tag(option)
                     }
-                    .themedListRow()
-                } else if otherSources.isEmpty, !allOtherSources.isEmpty {
-                    Section {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Label("No matching languages", systemImage: "globe")
-                                .font(.headline)
-                            Text("None of your \(allOtherSources.count) sources match \(languageFilterTitle).")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                            Button("Show all languages") {
-                                languageFilter = .all
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                        .padding(.vertical, 4)
-                    }
-                    .themedListRow()
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, Space.edge)
+                .padding(.vertical, Space.tight)
 
-                if !store.scriptedSources.isEmpty {
-                    Section {
-                        ForEach(store.scriptedSources) { script in
-                            NavigationLink(value: SourceRoute(id: script.id)) {
-                                SourceRow(item: SourceSummary(source: script, itemCount: 0))
-                            }
-                            .contextMenu {
-                                Button("Remove source", systemImage: "trash", role: .destructive) {
-                                    store.removeScript(script)
-                                }
-                            }
-                        }
-                    } header: {
-                        Text("On-device sources")
-                    } footer: {
-                        Text("JavaScript sources that run entirely on this device. Add one from the Files app with the + button.")
-                    }
-                    .themedListRow()
-                }
-
-                if !animeSources.isEmpty {
-                    Section {
-                        ForEach(animeSources) { item in
-                            NavigationLink(value: SourceRoute(id: item.id)) {
-                                SourceRow(item: item)
-                            }
-                            .opacity(store.isSourceDisabled(item.id) ? 0.55 : 1)
-                            .contextMenu {
-                                sourceToggle(item.id, name: item.name)
-                            }
-                        }
-                    } header: {
-                        Text("Anime sources")
-                    }
-                    .themedListRow()
-                }
-
-                if !mangaSources.isEmpty {
-                    Section {
-                        ForEach(mangaSources) { item in
-                            NavigationLink(value: SourceRoute(id: item.id)) {
-                                SourceRow(item: item)
-                            }
-                            .opacity(store.isSourceDisabled(item.id) ? 0.55 : 1)
-                            .contextMenu {
-                                sourceToggle(item.id, name: item.name)
-                            }
-                        }
-                    } header: {
-                        Text(animeSources.isEmpty ? "Sources" : "Manga sources")
-                    }
-                    .themedListRow()
+                switch tab {
+                case .sources:
+                    sourcesList
+                case .extensions:
+                    BrowseExtensionsView()
+                case .migrate:
+                    BrowseMigrateView()
                 }
             }
             .themedScreenBackground()
@@ -216,23 +160,16 @@ struct BrowseView: View {
                         Button("Done") { dismiss() }
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink {
-                        GlobalSearchView()
-                    } label: {
-                        Label("Search all sources", systemImage: "magnifyingglass")
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    languageMenu
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button("Import a JS source", systemImage: "doc.badge.plus") {
-                            isImportingScript = true
+                if tab == .sources {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        NavigationLink {
+                            GlobalSearchView()
+                        } label: {
+                            Label("Search all sources", systemImage: "magnifyingglass")
                         }
-                    } label: {
-                        Label("Add source", systemImage: "plus")
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        languageMenu
                     }
                 }
             }
@@ -248,42 +185,8 @@ struct BrowseView: View {
                 }
                 await store.installMissingInterpreterCopies()
             }
-            .fileImporter(
-                isPresented: $isImportingScript,
-                allowedContentTypes: scriptTypes,
-                allowsMultipleSelection: false
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    guard let url = urls.first else { return }
-                    do {
-                        _ = try store.importScript(url: url)
-                    } catch {
-                        importError = UserFacingError.message(
-                            for: error,
-                            fallback: "Couldn't add the source. Only .js files are supported here."
-                        )
-                    }
-                case .failure(let error):
-                    importError = UserFacingError.message(
-                        for: error,
-                        fallback: "Couldn't open that file. Try again."
-                    )
-                }
-            }
-            .alert(
-                "Could not add the source",
-                isPresented: Binding(
-                    get: { importError != nil },
-                    set: { newValue in if !newValue { importError = nil } }
-                )
-            ) {
-                Button("OK", role: .cancel) { importError = nil }
-            } message: {
-                Text(importError ?? "")
-            }
             .navigationDestination(for: SourceRoute.self) { route in
-                SourceBrowserView(sourceID: route.id, transitionNamespace: coverNamespace)
+                SourceBrowserView(sourceID: route.id, initialMode: route.mode, transitionNamespace: coverNamespace)
             }
             .navigationDestination(for: SubSourceRoute.self) { route in
                 SubSourceBrowserView(
@@ -297,6 +200,171 @@ struct BrowseView: View {
             .navigationDestination(for: Manga.self) { manga in
                 MangaDetailView(manga: manga, transitionNamespace: coverNamespace)
             }
+            .navigationDestination(item: $openedSource) { route in
+                SourceBrowserView(sourceID: route.id, initialMode: route.mode, transitionNamespace: coverNamespace)
+            }
+        }
+    }
+
+    private var sourcesList: some View {
+        List {
+            if store.scriptedSources.isEmpty && otherSources.isEmpty && allOtherSources.isEmpty {
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("No sources yet")
+                            .font(.headline)
+                        #if targetEnvironment(simulator)
+                        Text("Install an extension from a repository, or import a package.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        #else
+                        Text("Add a media server in Settings to browse its library.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        #endif
+                    }
+                    #if targetEnvironment(simulator)
+                    Button {
+                        tab = .extensions
+                    } label: {
+                        Label("Install an extension", systemImage: "puzzlepiece.extension")
+                    }
+                    #endif
+                } header: {
+                    Text("Sources")
+                }
+                .themedListRow()
+            } else if otherSources.isEmpty, !allOtherSources.isEmpty {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("No matching languages", systemImage: "globe")
+                            .font(.headline)
+                        Text("None of your \(allOtherSources.count) sources match \(languageFilterTitle).")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Button("Show all languages") {
+                            languageFilter = .all
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .padding(.vertical, 4)
+                }
+                .themedListRow()
+            }
+
+            if !pinnedSourceList.isEmpty {
+                Section {
+                    ForEach(pinnedSourceList) { item in
+                        sourceRow(item)
+                    }
+                } header: {
+                    Text("Pinned")
+                }
+                .themedListRow()
+            }
+
+            if !store.scriptedSources.isEmpty {
+                Section {
+                    ForEach(store.scriptedSources) { script in
+                        NavigationLink(value: SourceRoute(id: script.id)) {
+                            SourceRow(item: SourceSummary(source: script, itemCount: 0))
+                        }
+                        .contextMenu {
+                            Button("Remove source", systemImage: "trash", role: .destructive) {
+                                store.removeScript(script)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("On-device sources")
+                } footer: {
+                    Text("JavaScript sources that run entirely on this device.")
+                }
+                .themedListRow()
+            }
+
+            if !unpinnedAnimeSources.isEmpty {
+                Section {
+                    ForEach(unpinnedAnimeSources) { item in
+                        sourceRow(item)
+                    }
+                } header: {
+                    Text("Anime sources")
+                }
+                .themedListRow()
+            }
+
+            if !unpinnedMangaSources.isEmpty {
+                Section {
+                    ForEach(unpinnedMangaSources) { item in
+                        sourceRow(item)
+                    }
+                } header: {
+                    Text(animeSources.isEmpty ? "Sources" : "Manga sources")
+                }
+                .themedListRow()
+            }
+        }
+        .scrollContentBackground(.hidden)
+    }
+
+    @ViewBuilder
+    private func sourceRow(_ item: SourceSummary) -> some View {
+        let pinned = store.isSourcePinned(item.id)
+        HStack(spacing: 4) {
+            Button {
+                openedSource = SourceRoute(id: item.id)
+            } label: {
+                SourceRow(item: item)
+            }
+            .buttonStyle(.plain)
+            .opacity(store.isSourceDisabled(item.id) ? 0.55 : 1)
+            .contextMenu {
+                sourcePinToggle(item)
+                sourceToggle(item.id, name: item.name)
+            }
+
+            if store.source(id: item.id)?.supportsLatest == true {
+                Button {
+                    openedSource = SourceRoute(id: item.id, mode: .latest)
+                } label: {
+                    Text("Latest")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(theme.primary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(theme.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("\(item.name) latest releases")
+            }
+
+            Button {
+                store.setSourcePinned(item.id, pinned: !pinned)
+            } label: {
+                Image(systemName: pinned ? "pin.fill" : "pin")
+                    .font(.title3)
+                    .foregroundStyle(pinned ? theme.primary : theme.onSurfaceVariant)
+                    .frame(width: 40, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(pinned ? "Unpin \(item.name)" : "Pin \(item.name)")
+        }
+        .swipeActions(edge: .trailing) {
+            Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
+                store.setSourcePinned(item.id, pinned: !pinned)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func sourcePinToggle(_ item: SourceSummary) -> some View {
+        let pinned = store.isSourcePinned(item.id)
+        Button(pinned ? "Unpin source" : "Pin source", systemImage: pinned ? "pin.slash" : "pin") {
+            store.setSourcePinned(item.id, pinned: !pinned)
         }
     }
 
@@ -328,54 +396,119 @@ struct BrowseView: View {
     }
 }
 
+/// The three pages of Browse, as Mihon splits them.
+private enum BrowseTab: String, CaseIterable, Identifiable {
+    case sources
+    case extensions
+    case migrate
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .sources: return "Sources"
+        case .extensions: return "Extensions"
+        case .migrate: return "Migrate"
+        }
+    }
+}
+
+/// Browse's Migrate tab: pick a library title to look for on another source, then hand it to
+/// the same Migrate screen the title page opens.
+private struct BrowseMigrateView: View {
+    @Environment(AppStore.self) private var store
+    @State private var migration: Manga?
+
+    private var entries: [LibraryEntry] {
+        store.library.sorted {
+            $0.manga.title.localizedStandardCompare($1.manga.title) == .orderedAscending
+        }
+    }
+
+    var body: some View {
+        List {
+            if store.library.isEmpty {
+                ContentUnavailableView {
+                    Label("Nothing to migrate", systemImage: "arrow.left.arrow.right")
+                } description: {
+                    Text("Add a title to your library, then choose it here to find it on another source.")
+                }
+                .listRowBackground(Color.clear)
+            } else {
+                Section {
+                    ForEach(entries) { entry in
+                        Button {
+                            migration = entry.manga
+                        } label: {
+                            HStack(spacing: Space.snug) {
+                                MangaCover(
+                                    manga: entry.manga,
+                                    source: store.source(id: entry.manga.sourceID),
+                                    cornerRadius: 5
+                                )
+                                .frame(width: 40)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(entry.manga.title)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                    Text(store.source(id: entry.manga.sourceID)?.name ?? "Unknown source")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+
+                                Spacer(minLength: 8)
+
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                        .buttonStyle(PressedButtonStyle())
+                    }
+                } header: {
+                    Text("Choose a title to move")
+                }
+                .themedListRow()
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .sheet(item: $migration) { manga in
+            MigrateView(manga: manga)
+        }
+    }
+}
+
 private struct SourceRow: View {
     let item: SourceSummary
 
-    @Environment(\.appTheme) private var theme
-
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             SourceIcon(item: item)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name)
-                    .font(.body.weight(.medium))
+                    .font(.headline)
                     .lineLimit(2)
-                if !item.summary.isEmpty {
-                    Text(item.summary)
-                        .font(.caption)
+                if let languageLabel {
+                    Text(languageLabel)
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                        .lineLimit(1)
                 }
             }
 
             Spacer(minLength: 8)
-
-            if let languageBadge {
-                Text(languageBadge)
-                    .font(.caption.weight(.semibold))
-                    .monospaced()
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(theme.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .accessibilityLabel("Language \(languageBadge)")
-            }
-
-            if item.itemCount > 0 {
-                Text("\(item.itemCount)")
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, 2)
     }
 
-    private var languageBadge: String? {
-        let trimmed = item.language.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        return trimmed.uppercased()
+    private var languageLabel: String? {
+        let label = ExtensionLanguage.displayName(item.language)
+        return label.isEmpty ? nil : label
     }
 }
 
@@ -406,16 +539,16 @@ private struct SourceIcon: View {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
-                    .frame(width: 38, height: 38)
+                    .frame(width: 42, height: 42)
                     .background(Color.secondary.opacity(0.12))
                     .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             } else if let url = remoteIconURL {
-                ExtensionIcon(url: url, size: 38)
+                ExtensionIcon(url: url, size: 42)
             } else {
                 Image(systemName: item.symbol)
                     .font(.title3)
                     .foregroundStyle(.tint)
-                    .frame(width: 38, height: 38)
+                    .frame(width: 42, height: 42)
                     .background(theme.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             }
         }
@@ -426,6 +559,12 @@ private struct SourceIcon: View {
 struct SourceBrowserView: View {
     let sourceID: String
     var transitionNamespace: Namespace.ID? = nil
+
+    init(sourceID: String, initialMode: BrowseMode = .popular, transitionNamespace: Namespace.ID? = nil) {
+        self.sourceID = sourceID
+        self.transitionNamespace = transitionNamespace
+        _mode = State(initialValue: initialMode)
+    }
 
     @Environment(AppStore.self) private var store
     @Environment(\.appTheme) private var theme
@@ -451,7 +590,7 @@ struct SourceBrowserView: View {
     @State private var didLoadFilters = false
     @State private var filtersTask: Task<[SourceFilter], Never>?
     /// Which of the source's two lists is open: its popular one or its newest.
-    @State private var mode: BrowseMode = .popular
+    @State private var mode: BrowseMode
     /// How many pages of the list are loaded, and whether the source has another to ask for.
     @State private var page = 1
     @State private var hasMore = false

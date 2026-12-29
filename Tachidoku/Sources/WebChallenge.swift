@@ -41,7 +41,8 @@ final class WebChallenge {
                     continuation.resume(returning: cookies)
                 }
             }
-            for cookie in all where cookie.name == "cf_clearance" || cookie.name.hasSuffix("anubis-auth") {
+            for cookie in all where ChallengeRules.isClearanceCookie(name: cookie.name) {
+                guard ChallengeRules.domainMatches(host: address.host ?? "", cookieDomain: cookie.domain) else { continue }
                 await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                     WKWebsiteDataStore.default().httpCookieStore.delete(cookie) { continuation.resume() }
                 }
@@ -179,6 +180,10 @@ private final class WebChallengePage: NSObject, WKNavigationDelegate, WKUIDelega
         defer { webView.removeFromSuperview() }
 
         await page.seedCookies(for: address)
+        let hostCookies = await ExtensionStore.shared.hostJarCookies(for: address)
+        if !hostCookies.isEmpty {
+            await page.seed(hostCookies)
+        }
         webView.load(URLRequest(url: address))
 
         let past = await page.waitUntilPast(host: address.host ?? "", deadline: Date().addingTimeInterval(timeout))
@@ -267,25 +272,30 @@ private final class WebChallengePage: NSObject, WKNavigationDelegate, WKUIDelega
     /// Puts the cookies the runtime already holds in front of the page, so a
     /// remembered login or a challenge cleared before is there from the start.
     func seedCookies(for address: URL) async {
-        let existing = WebCookieStore.shared.cookies(for: address)
-        guard !existing.isEmpty else { return }
+        let existing = WebCookieStore.shared.cookies(for: address).compactMap { stored -> HTTPCookie? in
+            var properties: [HTTPCookiePropertyKey: Any] = [
+                .name: stored.name,
+                .value: stored.value,
+                .domain: stored.domain.isEmpty ? (address.host ?? "") : stored.domain,
+                .path: stored.path,
+            ]
+            if let expires = stored.expiresAt {
+                properties[.expires] = Date(timeIntervalSince1970: expires)
+            }
+            if stored.secure {
+                properties[HTTPCookiePropertyKey("Secure")] = "TRUE"
+            }
+            return HTTPCookie(properties: properties)
+        }
+        await seed(existing)
+    }
+
+    private func seed(_ cookies: [HTTPCookie]) async {
+        guard !cookies.isEmpty else { return }
         let store = webView.configuration.websiteDataStore.httpCookieStore
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let group = DispatchGroup()
-            for stored in existing {
-                var properties: [HTTPCookiePropertyKey: Any] = [
-                    .name: stored.name,
-                    .value: stored.value,
-                    .domain: stored.domain.isEmpty ? (address.host ?? "") : stored.domain,
-                    .path: stored.path,
-                ]
-                if let expires = stored.expiresAt {
-                    properties[.expires] = Date(timeIntervalSince1970: expires)
-                }
-                if stored.secure {
-                    properties[HTTPCookiePropertyKey("Secure")] = "TRUE"
-                }
-                guard let cookie = HTTPCookie(properties: properties) else { continue }
+            for cookie in cookies {
                 group.enter()
                 store.setCookie(cookie) { group.leave() }
             }
@@ -311,14 +321,19 @@ private final class WebChallengePage: NSObject, WKNavigationDelegate, WKUIDelega
     }
 
     /// Waits for the page to settle past whatever stood in front of it: the
-    /// challenge titles, then a beat on the page that finally loads.
+    /// challenge titles, then a beat on the page that finally loads. A check that
+    /// shows a captcha box is handed back early, for the visible prompt to finish.
     private func waitUntilPast(host: String, deadline: Date) async -> Bool {
+        let started = Date()
         var settledAt: Date?
         while Date() < deadline {
             try? await Task.sleep(nanoseconds: 400_000_000)
             let title = (await evaluate("document.title")) as? String ?? ""
             let ready = (await evaluate("document.readyState")) as? String ?? ""
-            let challenged = WebChallengeResult.isChallengeTitle(title)
+            let challenged = ChallengeRules.isChallengeTitle(title)
+            if challenged, Date().timeIntervalSince(started) > 6, await showsCaptchaWidget() {
+                return false
+            }
             if ready == "complete", !challenged, !webView.isLoading {
                 if settledAt == nil { settledAt = Date() }
                 if let settledAt, Date().timeIntervalSince(settledAt) > 1.0 {
@@ -328,6 +343,20 @@ private final class WebChallengePage: NSObject, WKNavigationDelegate, WKUIDelega
                 settledAt = nil
             }
         }
+        return false
+    }
+
+    /// Whether the page is showing a captcha frame (Cloudflare Turnstile, hCaptcha or reCAPTCHA)
+    /// that may want a tap.
+    private func showsCaptchaWidget() async -> Bool {
+        let script = """
+        !!document.querySelector(
+            'iframe[src*="challenges.cloudflare.com"], iframe[src*="hcaptcha"], iframe[src*="recaptcha"]'
+        )
+        """
+        let value = await evaluate(script)
+        if let flag = value as? Bool { return flag }
+        if let number = value as? NSNumber { return number.boolValue }
         return false
     }
 
